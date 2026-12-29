@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Ad to Inline Preview Switcher",
+  "version": "1.8.2",
+  "description": "YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に切り替え、広告終了後に元のプレイヤーへ戻します。",
+  "permissions": [
+    "declarativeNetRequest"
+  ],
+  "host_permissions": [
+    "https://www.youtube.com/*",
+    "https://*.googlevideo.com/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "ruleset_1",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ]
+}

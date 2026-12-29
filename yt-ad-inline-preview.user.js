@@ -2,7 +2,7 @@
 // @name         YouTube Ad to Inline Preview Switcher
 // @name:ja      YouTube 広告中インラインプレビュー切り替えスクリプト
 // @namespace    https://github.com/yt-ad-inline-preview
-// @version      1.8.4
+// @version      1.9.2
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
@@ -38,7 +38,8 @@
 
     const CONFIG = {
         POLL_INTERVAL_MS: 180,
-        AD_END_DEBOUNCE_MS: 450,
+        AD_END_DEBOUNCE_MS: 100,
+        HANDOVER_MAX_WAIT_MS: 360,
         TIER1_TIMEOUT_MS: 2400,
         DIRECT_STREAM_TIMEOUT_MS: 5000,
         CONTROLS_HIDE_MS: 2500,
@@ -112,7 +113,15 @@
         accumulatedPlaySec: 0,
         lastClockTickMs: 0,
         activeSessionToken: 0,
+        handoverToken: 0,
+        isHandingOver: false,
+        lastFrameVideoId: null,
+        lastFrameCaptureMs: 0,
+        lastAdEndMs: 0,
+        lastLiveSnapMs: 0,
     };
+
+    let captureCanvas = null;
 
     let ui = null;
     const hookedMainMediaSet = new WeakSet();
@@ -1042,12 +1051,12 @@
 
         state.activeMseCleanup = () => {
             closed = true;
-            try {
-                if (mediaSource.readyState === 'open') mediaSource.endOfStream();
-            } catch (_) {}
-            try {
-                URLApi.revokeObjectURL(objectUrl);
-            } catch (_) {}
+            // 広告終了直後に同期 endOfStream()/revokeObjectURL() を呼ぶと Chromium メディアスレッドが詰まるため非同期解放
+            setTimeout(() => {
+                try {
+                    URLApi.revokeObjectURL(objectUrl);
+                } catch (_) {}
+            }, 1500);
         };
 
         try {
@@ -1110,10 +1119,11 @@
 
             if (closed || sessionToken !== state.activeSessionToken) return false;
 
-            // ライブ先端から 4 セグメント手前（追いかけ再生中なら可能範囲でオフセット反映）を開始点にして十分なバッファを確保
+            // ライブ先端から 2 セグメント手前（1秒チャンク配信なら 3 セグメント）から開始し、復帰時の遅延差を最小化
             const vSegs = vTrack.segments;
             const aSegs = aTrack.segments;
-            const defaultBack = Math.min(4, Math.max(2, vSegs.length - 1));
+            const targetBack = vTrack.avgSegDurSec <= 1.2 ? 3 : 2;
+            const defaultBack = Math.min(targetBack, Math.max(2, vSegs.length - 1));
             const backSegs =
                 liveOffsetSec > 18
                     ? Math.min(vSegs.length - 2, Math.max(defaultBack, Math.round(liveOffsetSec / vTrack.avgSegDurSec)))
@@ -1126,7 +1136,7 @@
                 matchedAIdx !== -1 ? matchedAIdx : aSegs.length - Math.max(2, defaultBack)
             );
 
-            // 初期 3 セグメント（最大利用可能数まで）を並列取得して投入
+            // 利用可能な最新先端セグメントまでを一括取得して即座に再生開始
             const initCount = Math.min(3, Math.max(2, vSegs.length - startIdxV));
             const vInitSegs = vSegs.slice(startIdxV, Math.min(vSegs.length, startIdxV + initCount));
             const aInitSegs = aSegs.slice(startIdxA, Math.min(aSegs.length, startIdxA + initCount));
@@ -1159,6 +1169,7 @@
             }
             vid.currentTime = liveStartPos;
             applySavedAudioAndSpeedToPreview();
+            hidePosterWhenVideoPaints(vid, sessionToken);
             vid.play().catch(() => {});
 
             // ライブセグメント URL の自動解決・MPD 更新・403 リフレッシュ
@@ -1416,14 +1427,11 @@
 
         state.activeMseCleanup = () => {
             closed = true;
-            try {
-                if (mediaSource.readyState === 'open') {
-                    mediaSource.endOfStream();
-                }
-            } catch (_) {}
-            try {
-                URLApi.revokeObjectURL(objectUrl);
-            } catch (_) {}
+            setTimeout(() => {
+                try {
+                    URLApi.revokeObjectURL(objectUrl);
+                } catch (_) {}
+            }, 1500);
         };
 
         try {
@@ -1580,6 +1588,7 @@
             }, 80);
 
             applySavedAudioAndSpeedToPreview();
+            hidePosterWhenVideoPaints(vid, sessionToken);
             vid.play().catch(() => {});
 
             // ユーザーが明示的にシークバーを動かした時のみ、未バッファ位置へインデックスを再設定（通常再生中の逆戻りループ防止）
@@ -1823,6 +1832,7 @@
 
             if (startSeconds > 0.2) vid.currentTime = startSeconds;
             applySavedAudioAndSpeedToPreview();
+            hidePosterWhenVideoPaints(vid, sessionToken);
             vid.play().catch(() => {});
             return true;
         } catch (err) {
@@ -1919,7 +1929,6 @@
                     if (!isBorrowedSingleton) {
                         m.removeAttribute('src');
                         m.srcObject = null;
-                        m.load?.();
                     }
                 } catch (_) {}
             }
@@ -1994,22 +2003,6 @@
         return total > 0 ? total : (parseInt(raw, 10) || 0);
     }
 
-    function getAutoSkipPref() {
-        try {
-            const raw = pageWin.localStorage.getItem(STORAGE_KEY_AUTOSKIP);
-            // デフォルト ON：スキップボタンが押せる状態になり次第自動で押す
-            return raw !== '0';
-        } catch (_) {
-            return true;
-        }
-    }
-
-    function setAutoSkipPref(val) {
-        try {
-            pageWin.localStorage.setItem(STORAGE_KEY_AUTOSKIP, val ? '1' : '0');
-        } catch (_) {}
-    }
-
     function getInnertubeApiKey() {
         const fromCfg = pageWin.ytcfg?.get?.('INNERTUBE_API_KEY');
         if (fromCfg) return fromCfg;
@@ -2021,7 +2014,8 @@
         return null;
     }
 
-    state.autoSkip = getAutoSkipPref();
+    // スキップボタンは押せる状態になり次第つねに自動で押す
+    state.autoSkip = true;
 
     // =========================================================================
     // スタイル定義
@@ -2086,6 +2080,24 @@
                 width: 100%;
                 height: 100%;
                 background: #000;
+            }
+
+            /* 切替直前の静止画フレームを保持し、プレビューの最初の1フレーム描画完了まで暗転を防ぐ */
+            #yt-ad-ip-poster {
+                position: absolute;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+                background: #000 center/contain no-repeat;
+                z-index: 6;
+                pointer-events: none;
+                opacity: 1;
+                transition: opacity 0.12s ease;
+            }
+
+            #yt-ad-ip-poster.hidden {
+                opacity: 0;
             }
 
             #yt-ad-ip-stage .html5-video-player,
@@ -2178,7 +2190,9 @@
                 align-items: flex-start;
                 justify-content: space-between;
                 gap: 10px;
-                z-index: 22;
+                z-index: 30;
+                opacity: 1 !important;
+                visibility: visible !important;
                 pointer-events: none;
             }
 
@@ -2188,11 +2202,13 @@
                 gap: 10px;
                 min-width: 0;
                 flex: 1 1 auto;
+                opacity: 1 !important;
+                visibility: visible !important;
             }
 
             @keyframes yt-ad-ip-shimmer {
-                0% { background-position: 100% 0; }
-                100% { background-position: -100% 0; }
+                0% { background-position: 150% 0; }
+                100% { background-position: -50% 0; }
             }
 
             .yt-ad-ip-badge {
@@ -2214,12 +2230,13 @@
                 background: linear-gradient(
                     90deg,
                     rgba(255, 255, 255, 0.45) 0%,
-                    rgba(255, 255, 255, 0.45) 35%,
+                    rgba(255, 255, 255, 0.45) 38%,
                     #ffffff 50%,
-                    rgba(255, 255, 255, 0.45) 65%,
+                    rgba(255, 255, 255, 0.45) 62%,
                     rgba(255, 255, 255, 0.45) 100%
                 );
-                background-size: 250% 100%;
+                background-size: 200% 100%;
+                background-repeat: repeat;
                 -webkit-background-clip: text;
                 background-clip: text;
                 color: transparent;
@@ -2965,15 +2982,6 @@
         return svg;
     }
 
-    function syncAutoSkipControlsUI() {
-        if (!ui) return;
-        ui.autoSkipBtn.textContent = state.autoSkip ? '自動スキップ: ON' : '自動スキップ: OFF';
-        if (ui.settingsAutoSkipToggle) {
-            if (state.autoSkip) ui.settingsAutoSkipToggle.classList.add('on');
-            else ui.settingsAutoSkipToggle.classList.remove('on');
-        }
-    }
-
     function updatePlayPauseIconUI(isPaused) {
         if (!ui?.playPausePath) return;
         ui.playPausePath.setAttribute('d', isPaused ? YT_SVG_PATHS.PLAY : YT_SVG_PATHS.PAUSE);
@@ -3050,6 +3058,107 @@
         }
     }
 
+    function captureMainVideoFrame(mainVideo, videoId) {
+        if (!mainVideo || !videoId || mainVideo.readyState < 2 || mainVideo.paused) return;
+        const now = Date.now();
+        // 広告終了直後の MSE 切替中（2秒以内）は GPU readback を絶対に走らせない
+        if (state.lastAdEndMs > 0 && now - state.lastAdEndMs < 2000) return;
+        if (state.lastFrameVideoId === videoId && now - state.lastFrameCaptureMs < 1500) return;
+
+        const vw = mainVideo.videoWidth || 0;
+        const vh = mainVideo.videoHeight || 0;
+        if (vw < 16 || vh < 16) return;
+
+        state.lastFrameCaptureMs = now;
+        const runCapture = () => {
+            if (state.isSwitching || mainVideo.paused || mainVideo.readyState < 2) return;
+            try {
+                if (!captureCanvas) {
+                    captureCanvas = document.createElement('canvas');
+                }
+                const maxW = 320;
+                const scale = vw > maxW ? maxW / vw : 1;
+                const cw = Math.max(16, Math.round(vw * scale));
+                const ch = Math.max(16, Math.round(vh * scale));
+                if (captureCanvas.width !== cw) captureCanvas.width = cw;
+                if (captureCanvas.height !== ch) captureCanvas.height = ch;
+                const ctx = captureCanvas.getContext?.('2d');
+                if (!ctx) return;
+                ctx.drawImage(mainVideo, 0, 0, cw, ch);
+                state.lastFrameVideoId = videoId;
+            } catch (_) {}
+        };
+
+        if (typeof pageWin.requestIdleCallback === 'function') {
+            pageWin.requestIdleCallback(runCapture, { timeout: 500 });
+        } else {
+            setTimeout(runCapture, 50);
+        }
+    }
+
+    function showPosterFrameForEntry(videoId) {
+        if (!ui?.posterCanvas) return;
+        const poster = ui.posterCanvas;
+        poster.classList.remove('hidden');
+        try {
+            if (state.lastFrameVideoId === videoId && captureCanvas && captureCanvas.width > 0 && captureCanvas.height > 0) {
+                poster.style.backgroundImage = 'none';
+                poster.width = captureCanvas.width;
+                poster.height = captureCanvas.height;
+                const ctx = poster.getContext?.('2d');
+                if (ctx) {
+                    ctx.clearRect(0, 0, poster.width, poster.height);
+                    ctx.drawImage(captureCanvas, 0, 0);
+                    return;
+                }
+            }
+        } catch (_) {}
+        // プリロール広告など事前フレーム未取得時は動画サムネイルを表示して暗転を防ぐ
+        try {
+            const ctx = poster.getContext?.('2d');
+            if (ctx && poster.width > 0 && poster.height > 0) {
+                ctx.clearRect(0, 0, poster.width, poster.height);
+            }
+        } catch (_) {}
+        if (videoId) {
+            poster.style.backgroundImage = `url("https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg")`;
+        }
+    }
+
+    function hidePosterFrame() {
+        if (ui?.posterCanvas) {
+            ui.posterCanvas.classList.add('hidden');
+        }
+    }
+
+    function hidePosterWhenVideoPaints(vid, sessionToken) {
+        if (!vid || !ui?.posterCanvas) return;
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(fallbackTimer);
+            vid.removeEventListener('playing', onReady);
+            vid.removeEventListener('loadeddata', onReady);
+            vid.removeEventListener('timeupdate', onReady);
+            if (sessionToken === state.activeSessionToken) {
+                hidePosterFrame();
+            }
+        };
+        const onReady = () => {
+            if (vid.readyState >= 2) finish();
+        };
+        const fallbackTimer = setTimeout(finish, 1200);
+        if (typeof vid.requestVideoFrameCallback === 'function') {
+            try {
+                vid.requestVideoFrameCallback(() => finish());
+            } catch (_) {}
+        }
+        vid.addEventListener('playing', onReady);
+        vid.addEventListener('loadeddata', onReady);
+        vid.addEventListener('timeupdate', onReady);
+    }
+
     function ensureOverlayUI(moviePlayer) {
         if (!ui) {
             const gradTop = el('div', { className: 'yt-ad-ip-gradient-top' });
@@ -3062,25 +3171,6 @@
             const badge = el('div', { id: 'yt-ad-ip-ad-banner', className: 'yt-ad-ip-badge' }, [statusText]);
             const topLeft = el('div', { className: 'yt-ad-ip-top-left' }, [badge]);
 
-            const toggleAutoSkip = () => {
-                state.autoSkip = !state.autoSkip;
-                setAutoSkipPref(state.autoSkip);
-                syncAutoSkipControlsUI();
-                if (state.autoSkip) {
-                    tryClickNativeSkip(false);
-                }
-            };
-
-            const autoSkipBtn = el('button', {
-                className: 'yt-ad-ip-pill-btn',
-                type: 'button',
-                textContent: state.autoSkip ? '自動スキップ: ON' : '自動スキップ: OFF',
-                onClick: (e) => {
-                    e.stopPropagation();
-                    toggleAutoSkip();
-                },
-            });
-
             const skipBtn = el('button', {
                 className: 'yt-ad-ip-pill-btn skip-ready',
                 type: 'button',
@@ -3092,19 +3182,7 @@
                 },
             });
 
-            const returnBtn = el('button', {
-                id: 'yt-ad-ip-return-btn',
-                className: 'yt-ad-ip-pill-btn',
-                type: 'button',
-                textContent: '元に戻す',
-                onClick: (e) => {
-                    e.stopPropagation();
-                    state.manuallyDismissedAdBreak = true;
-                    exitAdPreviewMode(false, { manualDismiss: true });
-                },
-            });
-
-            const topActions = el('div', { className: 'yt-ad-ip-top-actions' }, [autoSkipBtn, skipBtn, returnBtn]);
+            const topActions = el('div', { className: 'yt-ad-ip-top-actions' }, [skipBtn]);
             const topbar = el('div', { id: 'yt-ad-ip-topbar' }, [topLeft, topActions]);
 
             const bezelPath = createSvgNode('path', { d: YT_SVG_PATHS.PLAY, fill: '#fff' });
@@ -3458,23 +3536,6 @@
                 speedMenuItems.push({ rate: entry.rate, btn: itemBtn, checkEl });
                 menuChildren.push(itemBtn);
             }
-            menuChildren.push(el('div', { className: 'yt-ad-ip-menu-divider' }));
-            const settingsAutoSkipToggle = el('span', {
-                className: state.autoSkip ? 'yt-ad-ip-toggle-pill on' : 'yt-ad-ip-toggle-pill',
-            });
-            const autoSkipMenuRow = el(
-                'button',
-                {
-                    className: 'yt-ad-ip-menu-item',
-                    type: 'button',
-                    onClick: (e) => {
-                        e.stopPropagation();
-                        toggleAutoSkip();
-                    },
-                },
-                [el('span', { textContent: '広告の自動スキップ' }), settingsAutoSkipToggle]
-            );
-            menuChildren.push(autoSkipMenuRow);
             const settingsMenu = el(
                 'div',
                 {
@@ -3548,8 +3609,14 @@
                 [progressWrap, ctrlRow]
             );
 
+            const posterCanvas = el('canvas', {
+                id: 'yt-ad-ip-poster',
+                className: 'hidden',
+            });
+
             const overlay = el('div', { id: 'yt-ad-inline-preview-overlay' }, [
                 stage,
+                posterCanvas,
                 endedMsg,
                 gradTop,
                 gradBottom,
@@ -3569,13 +3636,12 @@
             ui = {
                 overlay,
                 stage,
+                posterCanvas,
                 endedMsg,
                 endedMainText,
                 diagText,
                 statusText,
                 skipBtn,
-                autoSkipBtn,
-                returnBtn,
                 bezel,
                 bezelPath,
                 seekInput,
@@ -3600,7 +3666,6 @@
                 settingsMenu,
                 speedTag,
                 speedMenuItems,
-                settingsAutoSkipToggle,
                 theaterBtn,
                 fullscreenBtn,
                 fullscreenPath,
@@ -3701,6 +3766,7 @@
         // 3. Embed IFrame フォールバック
         if (!state.playableInEmbed) {
             state.previewMode = 'restricted';
+            hidePosterFrame();
             if (state.isLiveStream) ui.overlay.classList.add('live-mode');
             ui.overlay.classList.add('no-controls');
             ui.endedMainText.textContent = '裏で広告終了を待機中...（スキップ可能になり次第右上からスキップできます）';
@@ -3947,6 +4013,7 @@
                         } catch (_) {}
                     }
                     applySavedAudioAndSpeedToPreview();
+                    hidePosterWhenVideoPaints(vid, sessionToken);
                     if (vid.paused && !state.userPausedPreview) {
                         vid.play().catch(() => {});
                     }
@@ -3985,6 +4052,9 @@
 
         iframe.addEventListener('load', () => {
             if (sessionToken !== state.activeSessionToken || !iframe.contentWindow) return;
+            setTimeout(() => {
+                if (sessionToken === state.activeSessionToken) hidePosterFrame();
+            }, 220);
             postIframeCommand(iframe, { event: 'listening', id: 'yt-ad-ip' });
             postIframeCommand(iframe, { event: 'command', func: 'addEventListener', args: ['onError'] });
             if (state.savedMain.wasMuted) {
@@ -4070,7 +4140,6 @@
         if (ui) {
             updateVolumeIconAndBarUI(wasMuted, volume);
             updateSpeedMenuUI(playbackRate || 1);
-            syncAutoSkipControlsUI();
         }
     }
 
@@ -4619,7 +4688,6 @@
             if (checked) ui.autonavBtn.classList.add('on');
             else ui.autonavBtn.classList.remove('on');
         }
-        ui.returnBtn?.classList.remove('skip-ready');
         ui.overlay.classList.remove('no-controls', 'live-mode');
         if (liveInfo.isLive) ui.overlay.classList.add('live-mode');
         ui.overlay.classList.add('active');
@@ -4635,17 +4703,37 @@
 
         if (isPostRoll) {
             state.previewMode = 'ended';
+            hidePosterFrame();
             ui.overlay.classList.add('no-controls');
             ui.endedMainText.textContent = '動画本編は終了しました（後広告の終了を待機中...）';
             ui.diagText.textContent = '';
             ui.endedMsg.classList.add('visible');
         } else {
+            showPosterFrameForEntry(urlVideoId);
             startPreviewPlayback(urlVideoId, state.savedMain.startTime, sessionToken);
         }
     }
 
     function scheduleExitAdPreviewMode() {
-        if (state.adEndTimer) return;
+        if (state.adEndTimer || state.isHandingOver) return;
+        const mpNow = getMoviePlayer();
+        const mvNow = getMainVideo(mpNow);
+        const expectedId = getUrlVideoId();
+        const loadedId = mpNow?.getVideoData?.()?.video_id;
+        // 本編動画へすでに切り替わって再生中ならデバウンス待ち 0ms で即シームレス復帰へ入る
+        if (
+            mpNow &&
+            mvNow &&
+            !isVideoAdShowing(mpNow) &&
+            loadedId &&
+            expectedId &&
+            loadedId === expectedId &&
+            mvNow.readyState >= 2 &&
+            !mvNow.paused
+        ) {
+            exitAdPreviewMode(true);
+            return;
+        }
         state.adEndTimer = setTimeout(() => {
             state.adEndTimer = null;
             const moviePlayer = getMoviePlayer();
@@ -4653,6 +4741,37 @@
                 exitAdPreviewMode(true);
             }
         }, CONFIG.AD_END_DEBOUNCE_MS);
+    }
+
+    function snapMainLiveToEdge(mp, mv) {
+        if (!mp || !mv || isVideoAdShowing(mp)) return;
+        const now = Date.now();
+        if (now - state.lastLiveSnapMs < 350) return;
+
+        // 1. 公式の「ライブ」バッジが遅延状態ならクリックのみ実行（直後に mv.currentTime を同時変更しない）
+        const liveBadge = mp.querySelector('.ytp-live-badge');
+        if (
+            liveBadge &&
+            !liveBadge.disabled &&
+            !liveBadge.hasAttribute('disabled') &&
+            !liveBadge.classList.contains('ytp-live-badge-is-livehead')
+        ) {
+            state.lastLiveSnapMs = now;
+            try {
+                liveBadge.click();
+            } catch (_) {}
+            return;
+        }
+        // 2. ライブバッジが不要な場合のみ、既にデコード可能なバッファ先端が 2秒以上先にあればスナップ
+        try {
+            if (mv.readyState >= 3 && !mv.seeking && mv.buffered && mv.buffered.length > 0) {
+                const bufEnd = mv.buffered.end(mv.buffered.length - 1);
+                if (Number.isFinite(bufEnd) && bufEnd - mv.currentTime > 2.0) {
+                    state.lastLiveSnapMs = now;
+                    mv.currentTime = Math.max(mv.currentTime, bufEnd - 0.25);
+                }
+            }
+        } catch (_) {}
     }
 
     function exitAdPreviewMode(syncSeekToMain, options = {}) {
@@ -4689,28 +4808,7 @@
         const shouldJumpToLiveEdge = Boolean(shouldSync && isLiveSession && state.savedMain.wasAtLiveEdge);
         const shouldPauseMain = !manualDismiss && state.userPausedPreview;
         const saved = Object.assign({}, state.savedMain);
-
-        log(
-            `${manualDismiss ? 'Manual return' : 'Ad finished'}; restoring main player${
-                shouldJumpToLiveEdge ? ' at LIVE edge' : resumeTime !== null ? ` at ${formatTime(resumeTime)}` : ''
-            }`
-        );
-
-        state.isSwitching = false;
-        state.activeSwitchVideoId = null;
-
-        stopPreviewPlayback();
-        clearPassthroughHole(moviePlayer);
-        if (ui) {
-            setSettingsMenuOpen(false);
-            ui.overlay.classList.remove('active', 'iframe-mode', 'no-controls', 'live-mode', 'has-urgent-action');
-            ui.endedMsg.classList.remove('visible');
-            ui.skipBtn.style.display = 'none';
-            ui.returnBtn?.classList.remove('skip-ready');
-        }
-
-        if (!moviePlayer) return;
-        moviePlayer.classList.remove('yt-ad-ip-masked');
+        const myHandoverToken = ++state.handoverToken;
 
         const applySeekToMain = (mp, mv, targetTime) => {
             if (targetTime === null || !Number.isFinite(targetTime)) return;
@@ -4724,125 +4822,213 @@
             } catch (_) {}
         };
 
-        const restoreMainPlayer = (attempt = 0) => {
+        const finalizeSwapToMain = () => {
+            if (myHandoverToken !== state.handoverToken) return;
+            state.isHandingOver = false;
+
             const mp = getMoviePlayer();
-            const mv = getMainVideo(mp);
-            if (!mp || !mv) return;
-            const stillInAd = isVideoAdShowing(mp);
-            if (stillInAd && !manualDismiss) return;
-
-            const loadedVidId = mp.getVideoData?.()?.video_id;
-            const expectedVidId = getUrlVideoId();
-            if (!stillInAd && shouldSync && loadedVidId && expectedVidId && loadedVidId !== expectedVidId && attempt < 15) {
-                setTimeout(() => restoreMainPlayer(attempt + 1), 100);
+            if (!manualDismiss && isVideoAdShowing(mp)) {
+                // ハンドオーバー中に次の広告が割り込んだ場合はオーバーレイを維持してチラつきを防止
                 return;
             }
 
-            const medias = getAllMainPlayerMedia(mp);
-            for (const m of medias) {
-                m.muted = Boolean(saved.wasMuted);
-                m.volume = Math.max(0, Math.min(1, saved.volume / 100));
-                if (m.tagName === 'VIDEO') {
+            log(
+                `${manualDismiss ? 'Manual return' : 'Ad finished'}; restoring main player${
+                    shouldJumpToLiveEdge ? ' at LIVE edge' : resumeTime !== null ? ` at ${formatTime(resumeTime)}` : ''
+                }`
+            );
+
+            state.isSwitching = false;
+            state.activeSwitchVideoId = null;
+            state.lastAdEndMs = Date.now();
+
+            stopPreviewPlayback();
+            clearPassthroughHole(mp || moviePlayer);
+            if (ui) {
+                setSettingsMenuOpen(false);
+                ui.overlay.classList.remove('active', 'iframe-mode', 'no-controls', 'live-mode', 'has-urgent-action');
+                ui.endedMsg.classList.remove('visible');
+                ui.skipBtn.style.display = 'none';
+            }
+
+            if (!mp) return;
+            mp.classList.remove('yt-ad-ip-masked');
+
+            const restoreMainPlayer = (attempt = 0) => {
+                const curMp = getMoviePlayer();
+                const mv = getMainVideo(curMp);
+                if (!curMp || !mv) return;
+                const stillInAd = isVideoAdShowing(curMp);
+                if (stillInAd && !manualDismiss) return;
+
+                const loadedVidId = curMp.getVideoData?.()?.video_id;
+                const expectedVidId = getUrlVideoId();
+                if (!stillInAd && shouldSync && loadedVidId && expectedVidId && loadedVidId !== expectedVidId && attempt < 15) {
+                    setTimeout(() => restoreMainPlayer(attempt + 1), 80);
+                    return;
+                }
+
+                const medias = getAllMainPlayerMedia(curMp);
+                for (const m of medias) {
+                    m.muted = Boolean(saved.wasMuted);
+                    m.volume = Math.max(0, Math.min(1, saved.volume / 100));
+                    if (m.tagName === 'VIDEO') {
+                        try {
+                            m.playbackRate = stillInAd ? 1 : (saved.playbackRate || 1);
+                        } catch (_) {}
+                    }
+                }
+                if (!saved.wasMuted && typeof curMp.isMuted === 'function' && curMp.isMuted()) {
                     try {
-                        m.playbackRate = stillInAd ? 1 : (saved.playbackRate || 1);
+                        curMp.unMute();
                     } catch (_) {}
                 }
-            }
-            if (!saved.wasMuted && typeof mp.isMuted === 'function' && mp.isMuted()) {
-                try {
-                    mp.unMute();
-                } catch (_) {}
-            }
-            if (typeof mp.setVolume === 'function') {
-                try {
-                    mp.setVolume(saved.volume);
-                } catch (_) {}
-            }
-            if (!stillInAd && typeof mp.setPlaybackRate === 'function') {
-                try {
-                    mp.setPlaybackRate(saved.playbackRate);
-                } catch (_) {}
-            }
-            try {
-                mv.playbackRate = stillInAd ? 1 : (saved.playbackRate || 1);
-            } catch (_) {}
-
-            if (stillInAd) {
-                if (mv.paused && !mv.ended) {
-                    mp.playVideo?.();
-                    mv.play().catch(() => {});
-                }
-                return;
-            }
-
-            if (shouldJumpToLiveEdge) {
-                // ライブ先端にいた場合は、YouTube 側のライブバッジが遅延状態のときのみクリックする。
-                // 重要: YouTube Live の mv.duration は実ライブ先端より数十分先を指すことがあるため、
-                // mv.currentTime = mv.duration - 0.5 への強制シークは絶対に行わない（復帰直後の停止原因）。
-                const liveBadge = mp.querySelector('.ytp-live-badge');
-                if (
-                    liveBadge &&
-                    !liveBadge.disabled &&
-                    !liveBadge.hasAttribute('disabled') &&
-                    !liveBadge.classList.contains('ytp-live-badge-is-livehead')
-                ) {
+                if (typeof curMp.setVolume === 'function') {
                     try {
-                        liveBadge.click();
+                        curMp.setVolume(saved.volume);
                     } catch (_) {}
                 }
-            } else {
-                applySeekToMain(mp, mv, resumeTime);
+                if (!stillInAd && typeof curMp.setPlaybackRate === 'function') {
+                    try {
+                        curMp.setPlaybackRate(saved.playbackRate);
+                    } catch (_) {}
+                }
+                try {
+                    mv.playbackRate = stillInAd ? 1 : (saved.playbackRate || 1);
+                } catch (_) {}
 
-                // 広告直後の本編再ロード中で readyState === 0 の場合は loadedmetadata 発火時にも即座にシーク適用
-                if (shouldSync && resumeTime !== null && mv.readyState === 0) {
-                    mv.addEventListener(
-                        'loadedmetadata',
-                        () => {
-                            if (!isVideoAdShowing(mp) && !state.isSwitching) {
-                                applySeekToMain(mp, mv, resumeTime);
+                if (stillInAd) {
+                    if (mv.paused && !mv.ended) {
+                        curMp.playVideo?.();
+                        mv.play().catch(() => {});
+                    }
+                    return;
+                }
+
+                if (shouldJumpToLiveEdge) {
+                    snapMainLiveToEdge(curMp, mv);
+                    // 復帰直後に YouTube 本体側でライブバッジが遅延表示に切り替わった場合も即座に先端へ合わせる
+                    for (const delay of [250, 700]) {
+                        setTimeout(() => {
+                            const mp2 = getMoviePlayer();
+                            const mv2 = getMainVideo(mp2);
+                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching) {
+                                snapMainLiveToEdge(mp2, mv2);
                             }
-                        },
-                        { once: true }
-                    );
-                }
+                        }, delay);
+                    }
+                } else {
+                    if (resumeTime !== null && Math.abs(mv.currentTime - resumeTime) > 0.6) {
+                        applySeekToMain(curMp, mv, resumeTime);
+                    } else if (resumeTime !== null) {
+                        state.lastContentTime = resumeTime;
+                    }
 
-                // YouTube本体の広告復帰処理が後から currentTime=0 に戻してしまうケースへの再同期ガード
-                if (resumeTime !== null && resumeTime > 1.5) {
-                    setTimeout(() => {
-                        const mp2 = getMoviePlayer();
-                        const mv2 = getMainVideo(mp2);
-                        if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching) {
-                            if (Math.abs(mv2.currentTime - resumeTime) > 2.5 && mv2.currentTime < resumeTime) {
-                                applySeekToMain(mp2, mv2, resumeTime);
+                    if (shouldSync && resumeTime !== null && mv.readyState === 0) {
+                        mv.addEventListener(
+                            'loadedmetadata',
+                            () => {
+                                if (!isVideoAdShowing(curMp) && !state.isSwitching) {
+                                    applySeekToMain(curMp, mv, resumeTime);
+                                }
+                            },
+                            { once: true }
+                        );
+                    }
+
+                    if (resumeTime !== null && resumeTime > 1.5) {
+                        setTimeout(() => {
+                            const mp2 = getMoviePlayer();
+                            const mv2 = getMainVideo(mp2);
+                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching) {
+                                if (Math.abs(mv2.currentTime - resumeTime) > 2.5 && mv2.currentTime < resumeTime) {
+                                    applySeekToMain(mp2, mv2, resumeTime);
+                                }
                             }
-                        }
-                    }, 400);
+                        }, 400);
+                    }
                 }
-            }
 
-            if (shouldPauseMain) {
-                mp.pauseVideo?.();
-                mv.pause();
-            } else {
-                if (mv.paused) {
-                    mp.playVideo?.();
-                    mv.play().catch(() => {});
+                if (shouldPauseMain) {
+                    curMp.pauseVideo?.();
+                    mv.pause();
+                } else {
+                    if (mv.paused) {
+                        curMp.playVideo?.();
+                        mv.play().catch(() => {});
+                    }
+                    for (const delay of [450, 1200]) {
+                        setTimeout(() => {
+                            const mp2 = getMoviePlayer();
+                            const mv2 = getMainVideo(mp2);
+                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching && mv2.paused && !mv2.ended) {
+                                mp2.playVideo?.();
+                                mv2.play().catch(() => {});
+                            }
+                        }, delay);
+                    }
                 }
-                // 広告終了直後に YouTube 本体が一時停止状態へ落ちた場合の自動再開ガード
-                for (const delay of [450, 1200]) {
-                    setTimeout(() => {
-                        const mp2 = getMoviePlayer();
-                        const mv2 = getMainVideo(mp2);
-                        if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching && mv2.paused && !mv2.ended) {
-                            mp2.playVideo?.();
-                            mv2.play().catch(() => {});
-                        }
-                    }, delay);
-                }
-            }
+            };
+
+            restoreMainPlayer(0);
         };
 
-        restoreMainPlayer(0);
+        // ゼロ遅延シームレス・ハンドオーバー：
+        // オーバーレイを消す前に背面（ミュート中）の本体プレイヤーを目標フレーム／ライブ先端へ先行同期し、
+        // デコード完了と同時に 1 フレームで切り替える（暗転・スピナー・音声途切れを防止）
+        const mvNow = getMainVideo(moviePlayer);
+        if (shouldSync && moviePlayer && mvNow && !isVideoAdShowing(moviePlayer)) {
+            if (shouldJumpToLiveEdge) {
+                snapMainLiveToEdge(moviePlayer, mvNow);
+            } else if (resumeTime !== null) {
+                applySeekToMain(moviePlayer, mvNow, resumeTime);
+            }
+            if (!shouldPauseMain && mvNow.paused && !mvNow.ended) {
+                moviePlayer.playVideo?.();
+                mvNow.play().catch(() => {});
+            }
+
+            const isMainFrameReady = () => {
+                if (myHandoverToken !== state.handoverToken) return true;
+                const mpCheck = getMoviePlayer();
+                const mvCheck = getMainVideo(mpCheck);
+                if (!mpCheck || !mvCheck || isVideoAdShowing(mpCheck)) return true;
+                if (mvCheck.readyState < 3 || mvCheck.seeking) return false;
+                if (!shouldJumpToLiveEdge && resumeTime !== null && Math.abs(mvCheck.currentTime - resumeTime) > 1.5) {
+                    return false;
+                }
+                return true;
+            };
+
+            if (isMainFrameReady()) {
+                finalizeSwapToMain();
+                return;
+            }
+
+            state.isHandingOver = true;
+            let done = false;
+            const complete = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(maxTimer);
+                clearInterval(pollTimer);
+                mvNow.removeEventListener('seeked', onSignal);
+                mvNow.removeEventListener('canplay', onSignal);
+                mvNow.removeEventListener('playing', onSignal);
+                finalizeSwapToMain();
+            };
+            const onSignal = () => {
+                if (isMainFrameReady()) complete();
+            };
+            const maxTimer = setTimeout(complete, CONFIG.HANDOVER_MAX_WAIT_MS);
+            const pollTimer = setInterval(onSignal, 35);
+            mvNow.addEventListener('seeked', onSignal);
+            mvNow.addEventListener('canplay', onSignal);
+            mvNow.addEventListener('playing', onSignal);
+            return;
+        }
+
+        finalizeSwapToMain();
     }
 
     // =========================================================================
@@ -4895,16 +5081,8 @@
         const bgStalledSec = state.bgAdLastProgressAt > 0 ? (now - state.bgAdLastProgressAt) / 1000 : 0;
         const bgAdStuck = Boolean(mainVideo && ((mainVideo.ended && bgStalledSec > 2.5) || bgStalledSec > 5.0));
 
-        if (bgAdStuck) {
-            ui.returnBtn?.classList.add('skip-ready');
-        } else {
-            ui.returnBtn?.classList.remove('skip-ready');
-        }
-
         if (!moviePlayer.classList.contains('yt-ad-ip-passthrough-skip')) {
-            ui.statusText.textContent = bgAdStuck
-                ? '広告が再生されています（停止中・右上から戻せます）'
-                : '広告が再生されています';
+            ui.statusText.textContent = '広告が再生されています';
         }
 
         const nativeSkip = findNativeSkipButton(moviePlayer);
@@ -4987,6 +5165,8 @@
         if (Number.isFinite(pr) && pr > 0 && pr <= 4) {
             state.lastContentPlaybackRate = pr;
         }
+
+        captureMainVideoFrame(mainVideo, urlVideoId);
     }
 
     function tick() {
@@ -5028,6 +5208,10 @@
                     clearTimeout(state.adEndTimer);
                     state.adEndTimer = null;
                 }
+                if (state.isHandingOver) {
+                    state.handoverToken += 1;
+                    state.isHandingOver = false;
+                }
                 updateWhileSwitching(moviePlayer, mainVideo);
             }
         } else {
@@ -5041,8 +5225,14 @@
     }
 
     let observedPlayer = null;
+    let pendingMutationTick = false;
     const playerClassObserver = new MutationObserver(() => {
-        tick();
+        if (pendingMutationTick) return;
+        pendingMutationTick = true;
+        setTimeout(() => {
+            pendingMutationTick = false;
+            tick();
+        }, 0);
     });
 
     function attachPlayerObserver() {

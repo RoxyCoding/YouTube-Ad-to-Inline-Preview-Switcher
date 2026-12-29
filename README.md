@@ -25,7 +25,7 @@ YouTubeの動画・ライブ配信を視聴中に広告が再生された際、�
 2. 拡張機能のメニューから「新規スクリプトを追加」を開きます。
 3. [`yt-ad-inline-preview.user.js`](./yt-ad-inline-preview.user.js) の内容をすべてコピーし、エディターに貼り付けます。
 4. `Ctrl + S` で保存します。
-5. YouTube（https://www.youtube.com/） を開きます。すでに開いている場合は、ページをリロードしてください。
+5. YouTube（https://www.youtube.com） を開きます。すでに開いている場合は、ページをリロードしてください。
 
 これでスクリプトが有効になります。
 
@@ -41,7 +41,7 @@ Tampermonkey などのユーザースクリプト管理拡張機能を使用せ�
 2. **「デベロッパー モード」** をオンにします。
 3. **「パッケージ化されていない拡張機能を読み込む」** をクリックします。
 4. プロジェクト内にある [`extension`](./extension) フォルダを選択します。
-5. YouTube（https://www.youtube.com/） をリロードします。
+5. YouTube（https://www.youtube.com ） をリロードします。
 
 これで拡張機能が有効になります。
 

@@ -2,7 +2,7 @@
 // @name         YouTube Ad to Inline Preview Switcher
 // @name:ja      YouTube 広告中インラインプレビュー切り替えスクリプト
 // @namespace    https://github.com/yt-ad-inline-preview
-// @version      1.8.2
+// @version      1.8.4
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
@@ -1110,25 +1110,26 @@
 
             if (closed || sessionToken !== state.activeSessionToken) return false;
 
-            // ライブ先端から 2〜3 セグメント手前（追いかけ再生中なら可能範囲でオフセット反映）を開始点にする
+            // ライブ先端から 4 セグメント手前（追いかけ再生中なら可能範囲でオフセット反映）を開始点にして十分なバッファを確保
             const vSegs = vTrack.segments;
             const aSegs = aTrack.segments;
+            const defaultBack = Math.min(4, Math.max(2, vSegs.length - 1));
             const backSegs =
                 liveOffsetSec > 18
-                    ? Math.min(vSegs.length - 2, Math.max(2, Math.round(liveOffsetSec / vTrack.avgSegDurSec)))
-                    : 2;
+                    ? Math.min(vSegs.length - 2, Math.max(defaultBack, Math.round(liveOffsetSec / vTrack.avgSegDurSec)))
+                    : defaultBack;
             const startIdxV = Math.max(0, vSegs.length - Math.max(2, backSegs));
             const targetSeq = vSegs[startIdxV].seq;
+            const matchedAIdx = aSegs.findIndex((s) => s.seq >= targetSeq);
             const startIdxA = Math.max(
                 0,
-                aSegs.findIndex((s) => s.seq >= targetSeq) !== -1
-                    ? aSegs.findIndex((s) => s.seq >= targetSeq)
-                    : aSegs.length - 2
+                matchedAIdx !== -1 ? matchedAIdx : aSegs.length - Math.max(2, defaultBack)
             );
 
-            // 初期 2 セグメントを並列取得して投入
-            const vInitSegs = vSegs.slice(startIdxV, Math.min(vSegs.length, startIdxV + 2));
-            const aInitSegs = aSegs.slice(startIdxA, Math.min(aSegs.length, startIdxA + 2));
+            // 初期 3 セグメント（最大利用可能数まで）を並列取得して投入
+            const initCount = Math.min(3, Math.max(2, vSegs.length - startIdxV));
+            const vInitSegs = vSegs.slice(startIdxV, Math.min(vSegs.length, startIdxV + initCount));
+            const aInitSegs = aSegs.slice(startIdxA, Math.min(aSegs.length, startIdxA + initCount));
 
             let lastVSeq = vInitSegs[vInitSegs.length - 1].seq;
             let lastASeq = aInitSegs[aInitSegs.length - 1].seq;
@@ -1142,8 +1143,12 @@
 
             if (closed || sessionToken !== state.activeSessionToken) return false;
 
-            for (const b of vBufs) await appendToSourceBuffer(videoSb, b);
-            for (const b of aBufs) await appendToSourceBuffer(audioSb, b);
+            for (const b of vBufs) {
+                if (b && b.byteLength >= 128) await appendToSourceBuffer(videoSb, b);
+            }
+            for (const b of aBufs) {
+                if (b && b.byteLength >= 128) await appendToSourceBuffer(audioSb, b);
+            }
 
             // ライブ配信は配信開始からの経過秒(例: 10800s)がタイムスタンプになるため buffered.start(0) へ即シーク
             let liveStartPos = 0;
@@ -1161,6 +1166,8 @@
             const aSegMap = new Map(aSegs.map((s) => [s.seq, s.url]));
             let lastMpdRefreshMs = Date.now();
             let activeRefresh = null;
+            let vMissCount = 0;
+            let aMissCount = 0;
 
             const refreshLiveManifest = async (forceNewPlayerToken = false) => {
                 if (activeRefresh) return activeRefresh;
@@ -1172,6 +1179,8 @@
                             currentMpdUrl = fresh.dashManifestUrl;
                             if (fresh.userAgent) currentUa = fresh.userAgent;
                         }
+                        vSegMap.clear();
+                        aSegMap.clear();
                     }
                     const xml = await httpGetText(currentMpdUrl, currentUa);
                     const nextParsed = parseLiveDashMpd(xml);
@@ -1199,32 +1208,56 @@
             const fetchLiveSegment = async (isVideo, seq) => {
                 const track = isVideo ? vTrack : aTrack;
                 const map = isVideo ? vSegMap : aSegMap;
-                let url = buildNextSeqUrl(track, map, seq);
+                // 既知の MPD に無い先端セグメントへ到達したら、推測 URL を叩く前に MPD を最新化（1.5秒間隔）
+                if (!map.has(seq) && Date.now() - lastMpdRefreshMs > 1500) {
+                    await refreshLiveManifest(false).catch(() => {});
+                }
+                let url = buildNextSeqUrl(isVideo ? vTrack : aTrack, map, seq);
                 if (!url) return null;
 
                 try {
-                    return await httpGetByteRange(url, null, null, currentUa, 0);
+                    const buf = await httpGetByteRange(url, null, null, currentUa, 0);
+                    // YouTube Live の未生成セグメントは 0バイト / 極小ヘッダのみの HTTP 200 を返す場合があるため弾く
+                    if (!buf || buf.byteLength < 128) return null;
+                    return buf;
                 } catch (err) {
                     if (err && err.status === 403 && !closed && sessionToken === state.activeSessionToken) {
                         const ok = await refreshLiveManifest(true);
                         if (ok && !closed) {
                             const freshUrl = buildNextSeqUrl(isVideo ? vTrack : aTrack, map, seq);
-                            if (freshUrl) return await httpGetByteRange(freshUrl, null, null, currentUa, 0);
+                            if (freshUrl) {
+                                const buf = await httpGetByteRange(freshUrl, null, null, currentUa, 0);
+                                return buf && buf.byteLength >= 128 ? buf : null;
+                            }
                         }
                     }
-                    if (err && (err.status === 404 || err.status === 204)) {
-                        // まだサーバー側で生成途中のライブ先端セグメント
+                    if (err && (err.status === 404 || err.status === 204 || err.status === 410)) {
+                        // まだサーバー側で生成途中のライブ先端セグメント、または期限切れセグメント
                         return null;
                     }
                     throw err;
                 }
             };
 
-            const tryJumpLiveGap = () => {
+            const findNextLiveBufferedStart = (buffered, cur) => {
+                if (!buffered || buffered.length === 0) return null;
+                for (let i = 0; i < buffered.length; i++) {
+                    const s = buffered.start(i);
+                    const e = buffered.end(i);
+                    if (s > cur + 0.02 && e > s + 0.1) return s;
+                }
+                return null;
+            };
+
+            const tryJumpLiveGap = (allowLargeGap = false) => {
                 if (closed || state.userPausedPreview || vid.ended) return false;
                 const cur = vid.currentTime;
-                const vJump = findNextMicroGapJumpTarget(videoSb.buffered, cur);
-                const aJump = findNextMicroGapJumpTarget(audioSb.buffered, cur);
+                let vJump = findNextMicroGapJumpTarget(videoSb.buffered, cur);
+                let aJump = findNextMicroGapJumpTarget(audioSb.buffered, cur);
+                if (allowLargeGap && vJump === null && aJump === null) {
+                    vJump = findNextLiveBufferedStart(videoSb.buffered, cur);
+                    aJump = findNextLiveBufferedStart(audioSb.buffered, cur);
+                }
                 const jumpTo =
                     vJump !== null && aJump !== null
                         ? Math.max(vJump, aJump)
@@ -1232,15 +1265,15 @@
                           ? vJump
                           : aJump;
                 if (jumpTo !== null && jumpTo > cur) {
-                    vid.currentTime = jumpTo;
+                    vid.currentTime = jumpTo + 0.04;
                     vid.play().catch(() => {});
                     return true;
                 }
                 return false;
             };
 
-            vid.addEventListener('waiting', () => tryJumpLiveGap());
-            vid.addEventListener('stalled', () => tryJumpLiveGap());
+            vid.addEventListener('waiting', () => tryJumpLiveGap(false));
+            vid.addEventListener('stalled', () => tryJumpLiveGap(false));
 
             let lastProg = liveStartPos;
             let stallTicks = 0;
@@ -1248,7 +1281,19 @@
             (async function livePumpLoop() {
                 while (!closed && sessionToken === state.activeSessionToken && mediaSource.readyState === 'open') {
                     try {
-                        const cur = vid.currentTime;
+                        let cur = vid.currentTime;
+
+                        // バッファ先頭より手前に取り残された場合（古いバッファ破棄直後や初期化ズレ）は即座に先頭へ補正
+                        if (videoSb.buffered.length > 0 && cur < videoSb.buffered.start(0) - 0.5) {
+                            const safeStart = Math.max(
+                                videoSb.buffered.start(0),
+                                audioSb.buffered.length > 0 ? audioSb.buffered.start(0) : 0
+                            ) + 0.05;
+                            vid.currentTime = safeStart;
+                            cur = safeStart;
+                            lastProg = safeStart;
+                            stallTicks = 0;
+                        }
 
                         if (!state.userPausedPreview && vid.paused && !vid.ended && vid.readyState >= 2) {
                             vid.play().catch(() => {});
@@ -1257,7 +1302,7 @@
                         if (!state.userPausedPreview && !vid.paused) {
                             if (Math.abs(cur - lastProg) < 0.015) {
                                 stallTicks += 1;
-                                if (stallTicks >= 2 && tryJumpLiveGap()) {
+                                if (stallTicks >= 2 && tryJumpLiveGap(stallTicks >= 3)) {
                                     stallTicks = 0;
                                     lastProg = vid.currentTime;
                                 }
@@ -1268,7 +1313,7 @@
                         }
 
                         // 定期的に MPD を更新して最新ライブセグメント一覧を維持
-                        if (Date.now() - lastMpdRefreshMs > 7000) {
+                        if (Date.now() - lastMpdRefreshMs > 4500) {
                             await refreshLiveManifest(false).catch(() => {});
                         }
 
@@ -1284,8 +1329,8 @@
 
                         const vEnd = getContiguousBufferedEnd(videoSb.buffered, cur);
                         const aEnd = getContiguousBufferedEnd(audioSb.buffered, cur);
-                        const needV = (vEnd === null || vEnd - cur < 8) && !videoSb.updating;
-                        const needA = (aEnd === null || aEnd - cur < 8) && !audioSb.updating;
+                        const needV = (vEnd === null || vEnd - cur < 10) && !videoSb.updating;
+                        const needA = (aEnd === null || aEnd - cur < 10) && !audioSb.updating;
 
                         const tasks = [];
                         if (needV) {
@@ -1295,6 +1340,15 @@
                                     if (buf && !closed && sessionToken === state.activeSessionToken && !videoSb.updating) {
                                         await appendToSourceBuffer(videoSb, buf);
                                         lastVSeq = nextSeq;
+                                        vMissCount = 0;
+                                    } else if (!buf) {
+                                        vMissCount += 1;
+                                        // 欠損セグメントで永遠に足踏みしないよう、MPD上の最新範囲が先に進んでいれば追従
+                                        const latestV = vTrack.segments[vTrack.segments.length - 1];
+                                        if (vMissCount >= 3 && latestV && latestV.seq > nextSeq) {
+                                            lastVSeq = Math.max(nextSeq, latestV.seq - 2);
+                                            vMissCount = 0;
+                                        }
                                     }
                                 })
                             );
@@ -1306,6 +1360,14 @@
                                     if (buf && !closed && sessionToken === state.activeSessionToken && !audioSb.updating) {
                                         await appendToSourceBuffer(audioSb, buf);
                                         lastASeq = nextSeq;
+                                        aMissCount = 0;
+                                    } else if (!buf) {
+                                        aMissCount += 1;
+                                        const latestA = aTrack.segments[aTrack.segments.length - 1];
+                                        if (aMissCount >= 3 && latestA && latestA.seq > nextSeq) {
+                                            lastASeq = Math.max(nextSeq, latestA.seq - 2);
+                                            aMissCount = 0;
+                                        }
                                     }
                                 })
                             );
@@ -1315,9 +1377,14 @@
                             await Promise.all(tasks);
                         }
                     } catch (err) {
+                        if (err && err.name === 'QuotaExceededError') {
+                            const curT = vid.currentTime || 0;
+                            await removeFromSourceBuffer(videoSb, 0, Math.max(0, curT - 8));
+                            await removeFromSourceBuffer(audioSb, 0, Math.max(0, curT - 8));
+                        }
                         log('Live MSE pump warning:', err);
                     }
-                    await sleep(600);
+                    await sleep(450);
                 }
             })();
 
@@ -1675,6 +1742,11 @@
                             break;
                         }
                     } catch (pumpErr) {
+                        if (pumpErr && pumpErr.name === 'QuotaExceededError') {
+                            const curT = vid.currentTime || 0;
+                            await removeFromSourceBuffer(videoSb, 0, Math.max(0, curT - 10));
+                            await removeFromSourceBuffer(audioSb, 0, Math.max(0, curT - 10));
+                        }
                         log('MSE pump warning:', pumpErr);
                     }
                     await sleep(220);
@@ -2118,6 +2190,11 @@
                 flex: 1 1 auto;
             }
 
+            @keyframes yt-ad-ip-shimmer {
+                0% { background-position: 100% 0; }
+                100% { background-position: -100% 0; }
+            }
+
             .yt-ad-ip-badge {
                 display: inline-flex;
                 align-items: center;
@@ -2133,22 +2210,20 @@
                 flex-shrink: 0;
             }
 
-            .yt-ad-ip-title {
-                font-size: 15px;
-                font-weight: 500;
-                line-height: 1.25;
-                color: #eee;
-                text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-                pointer-events: none;
-                padding-top: 2px;
-                transition: opacity 0.2s cubic-bezier(0.4, 0, 1, 1);
-            }
-
-            #yt-ad-inline-preview-overlay.controls-hidden .yt-ad-ip-title {
-                opacity: 0;
+            .yt-ad-ip-badge-text {
+                background: linear-gradient(
+                    90deg,
+                    rgba(255, 255, 255, 0.45) 0%,
+                    rgba(255, 255, 255, 0.45) 35%,
+                    #ffffff 50%,
+                    rgba(255, 255, 255, 0.45) 65%,
+                    rgba(255, 255, 255, 0.45) 100%
+                );
+                background-size: 250% 100%;
+                -webkit-background-clip: text;
+                background-clip: text;
+                color: transparent;
+                animation: yt-ad-ip-shimmer 2.2s linear infinite;
             }
 
             .yt-ad-ip-top-actions {
@@ -2981,11 +3056,11 @@
             const gradBottom = el('div', { className: 'yt-ad-ip-gradient-bottom' });
 
             const statusText = el('span', {
+                className: 'yt-ad-ip-badge-text',
                 textContent: '広告が再生されています',
             });
             const badge = el('div', { id: 'yt-ad-ip-ad-banner', className: 'yt-ad-ip-badge' }, [statusText]);
-            const titleText = el('div', { className: 'yt-ad-ip-title', textContent: '' });
-            const topLeft = el('div', { className: 'yt-ad-ip-top-left' }, [badge, titleText]);
+            const topLeft = el('div', { className: 'yt-ad-ip-top-left' }, [badge]);
 
             const toggleAutoSkip = () => {
                 state.autoSkip = !state.autoSkip;
@@ -3498,7 +3573,6 @@
                 endedMainText,
                 diagText,
                 statusText,
-                titleText,
                 skipBtn,
                 autoSkipBtn,
                 returnBtn,
@@ -4540,9 +4614,6 @@
         clearPassthroughHole(moviePlayer);
 
         ensureOverlayUI(moviePlayer);
-        if (ui.titleText) {
-            ui.titleText.textContent = moviePlayer.querySelector('.ytp-title-link')?.textContent?.trim() || '';
-        }
         if (ui.autonavBtn) {
             const checked = moviePlayer.querySelector('.ytp-autonav-toggle-button')?.getAttribute('aria-checked') === 'true';
             if (checked) ui.autonavBtn.classList.add('on');
@@ -4589,6 +4660,10 @@
         if (state.adEndTimer) {
             clearTimeout(state.adEndTimer);
             state.adEndTimer = null;
+        }
+        if (state.controlsHideTimer) {
+            clearTimeout(state.controlsHideTimer);
+            state.controlsHideTimer = null;
         }
         if (!state.isSwitching) return;
 
@@ -4701,7 +4776,9 @@
             }
 
             if (shouldJumpToLiveEdge) {
-                // ライブ先端にいた場合はライブ最新位置へ合わせる（遅延があれば先端へジャンプ）
+                // ライブ先端にいた場合は、YouTube 側のライブバッジが遅延状態のときのみクリックする。
+                // 重要: YouTube Live の mv.duration は実ライブ先端より数十分先を指すことがあるため、
+                // mv.currentTime = mv.duration - 0.5 への強制シークは絶対に行わない（復帰直後の停止原因）。
                 const liveBadge = mp.querySelector('.ytp-live-badge');
                 if (
                     liveBadge &&
@@ -4712,8 +4789,6 @@
                     try {
                         liveBadge.click();
                     } catch (_) {}
-                } else if (Number.isFinite(mv.duration) && mv.duration > 0 && mv.duration - mv.currentTime > 5) {
-                    applySeekToMain(mp, mv, Math.max(0, mv.duration - 0.5));
                 }
             } else {
                 applySeekToMain(mp, mv, resumeTime);
@@ -4748,9 +4823,22 @@
             if (shouldPauseMain) {
                 mp.pauseVideo?.();
                 mv.pause();
-            } else if (mv.paused) {
-                mp.playVideo?.();
-                mv.play().catch(() => {});
+            } else {
+                if (mv.paused) {
+                    mp.playVideo?.();
+                    mv.play().catch(() => {});
+                }
+                // 広告終了直後に YouTube 本体が一時停止状態へ落ちた場合の自動再開ガード
+                for (const delay of [450, 1200]) {
+                    setTimeout(() => {
+                        const mp2 = getMoviePlayer();
+                        const mv2 = getMainVideo(mp2);
+                        if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching && mv2.paused && !mv2.ended) {
+                            mp2.playVideo?.();
+                            mv2.play().catch(() => {});
+                        }
+                    }, delay);
+                }
             }
         };
 
@@ -4817,14 +4905,6 @@
             ui.statusText.textContent = bgAdStuck
                 ? '広告が再生されています（停止中・右上から戻せます）'
                 : '広告が再生されています';
-        }
-
-        // 動画タイトルを本家 #movie_player から同期表示
-        if (ui.titleText) {
-            const nativeTitle = moviePlayer.querySelector('.ytp-title-link')?.textContent?.trim() || '';
-            if (nativeTitle && ui.titleText.textContent !== nativeTitle) {
-                ui.titleText.textContent = nativeTitle;
-            }
         }
 
         const nativeSkip = findNativeSkipButton(moviePlayer);
@@ -4992,60 +5072,63 @@
         updateFullscreenIconUI();
     });
 
-    // YouTube 本家同等のキーボードショートカット (k / Space / m / f / t / ← / → / Escape)
-    document.addEventListener('keydown', (e) => {
-        if (!state.isSwitching || !isDirectVideoPreviewMode()) return;
-        const target = e.target;
-        const tag = target?.tagName;
-        if (
-            tag === 'INPUT' ||
-            tag === 'TEXTAREA' ||
-            tag === 'SELECT' ||
-            target?.isContentEditable ||
-            e.ctrlKey ||
-            e.metaKey ||
-            e.altKey
-        ) {
-            return;
-        }
-        const key = e.key;
-        if (key === 'Escape' && ui?.settingsMenu?.classList.contains('open')) {
-            e.preventDefault();
-            e.stopPropagation();
-            setSettingsMenuOpen(false);
-        } else if (key === 'k' || key === 'K' || key === ' ') {
-            e.preventDefault();
-            e.stopPropagation();
-            togglePreviewPlayPause();
-            revealControlsTemporarily();
-        } else if (key === 'm' || key === 'M') {
-            e.preventDefault();
-            e.stopPropagation();
-            togglePreviewMute();
-            revealControlsTemporarily();
-        } else if (key === 'f' || key === 'F') {
-            e.preventDefault();
-            e.stopPropagation();
-            toggleFullscreen(getMoviePlayer());
-        } else if (key === 't' || key === 'T') {
-            e.preventDefault();
-            e.stopPropagation();
-            toggleTheaterMode(getMoviePlayer());
-        } else if ((key === 'ArrowLeft' || key === 'j' || key === 'J') && !state.isLiveStream) {
-            e.preventDefault();
-            e.stopPropagation();
-            const delta = key === 'ArrowLeft' ? 5 : 10;
-            seekPreviewTo(Math.max(0, getPreviewCurrentTime() - delta));
-            revealControlsTemporarily();
-        } else if ((key === 'ArrowRight' || key === 'l' || key === 'L') && !state.isLiveStream) {
-            e.preventDefault();
-            e.stopPropagation();
-            const delta = key === 'ArrowRight' ? 5 : 10;
-            const dur = getPreviewDuration();
-            seekPreviewTo(dur > 0 ? Math.min(dur, getPreviewCurrentTime() + delta) : getPreviewCurrentTime() + delta);
-            revealControlsTemporarily();
-        }
-    });
+    // YouTube 本家同等のキーボードショートカット (captureフェーズで先に処理し、背面の広告プレイヤーへの二重発火を防止)
+    document.addEventListener(
+        'keydown',
+        (e) => {
+            if (!state.isSwitching || !isDirectVideoPreviewMode()) return;
+            const target = e.target;
+            const tag = target?.tagName;
+            if (
+                tag === 'INPUT' ||
+                tag === 'TEXTAREA' ||
+                tag === 'SELECT' ||
+                target?.isContentEditable ||
+                target?.closest?.('[contenteditable="true"]') ||
+                e.ctrlKey ||
+                e.metaKey ||
+                e.altKey
+            ) {
+                return;
+            }
+            const consume = () => {
+                e.preventDefault();
+                e.stopPropagation();
+                e.stopImmediatePropagation?.();
+            };
+            const key = e.key;
+            if (key === 'Escape' && ui?.settingsMenu?.classList.contains('open')) {
+                consume();
+                setSettingsMenuOpen(false);
+            } else if (key === 'k' || key === 'K' || key === ' ') {
+                consume();
+                togglePreviewPlayPause();
+                revealControlsTemporarily();
+            } else if (key === 'm' || key === 'M') {
+                consume();
+                togglePreviewMute();
+                revealControlsTemporarily();
+            } else if (key === 'f' || key === 'F') {
+                consume();
+                toggleFullscreen(getMoviePlayer());
+            } else if (key === 't' || key === 'T') {
+                consume();
+                toggleTheaterMode(getMoviePlayer());
+            } else if ((key === 'ArrowLeft' || key === 'j' || key === 'J') && !state.isLiveStream) {
+                consume();
+                const delta = key === 'ArrowLeft' ? 5 : 10;
+                seekPreviewTo(Math.max(0, getPreviewCurrentTime() - delta));
+                revealControlsTemporarily();
+            } else if ((key === 'ArrowRight' || key === 'l' || key === 'L') && !state.isLiveStream) {
+                consume();
+                const delta = key === 'ArrowRight' ? 5 : 10;
+                const dur = getPreviewDuration();
+                seekPreviewTo(dur > 0 ? Math.min(dur, getPreviewCurrentTime() + delta) : getPreviewCurrentTime() + delta);
+                revealControlsTemporarily();
+            }
+        },
+        true
+    );
 
     setInterval(() => {
         attachPlayerObserver();

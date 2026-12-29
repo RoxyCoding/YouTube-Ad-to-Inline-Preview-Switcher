@@ -2,7 +2,7 @@
 // @name         YouTube Ad to Inline Preview Switcher
 // @name:ja      YouTube 広告中インラインプレビュー切り替えスクリプト
 // @namespace    https://github.com/yt-ad-inline-preview
-// @version      1.8.1
+// @version      1.8.2
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
@@ -2267,7 +2267,7 @@
             .yt-ad-ip-progress-track {
                 position: relative;
                 width: 100%;
-                height: 3px;
+                height: 4px;
                 background: rgba(255, 255, 255, 0.22);
                 border-radius: 2px;
                 transition: height 0.1s cubic-bezier(0.4, 0, 1, 1);
@@ -2306,11 +2306,11 @@
             }
 
             .yt-ad-ip-progress-play {
-                background: linear-gradient(90deg, #ff0033 0%, #ff0033 85%, #ff2791 100%);
+                background: linear-gradient(90deg, #ff0033 0%, #ff0033 78%, #ff2791 100%);
             }
 
             #yt-ad-inline-preview-overlay.live-mode .yt-ad-ip-progress-play {
-                background: #ff0033;
+                background: linear-gradient(90deg, #ff0033 0%, #ff0033 78%, #ff2791 100%);
                 transform: scaleX(1) !important;
             }
 
@@ -2322,10 +2322,10 @@
                 position: absolute;
                 top: 50%;
                 left: 0%;
-                width: 13px;
-                height: 13px;
-                margin-left: -6.5px;
-                margin-top: -6.5px;
+                width: 12px;
+                height: 12px;
+                margin-left: -6px;
+                margin-top: -6px;
                 border-radius: 50%;
                 background: #ff0033;
                 transform: scale(0);
@@ -2394,14 +2394,14 @@
                 align-items: center;
                 height: var(--yt-delhi-pill-height);
                 border-radius: 999px;
-                background: rgba(15, 15, 15, 0.56);
+                background: rgba(15, 15, 15, 0.45);
                 backdrop-filter: blur(8px);
                 -webkit-backdrop-filter: blur(8px);
                 box-sizing: border-box;
             }
 
             .yt-ad-ip-delhi-group {
-                padding: 0 4px;
+                padding: 0 6px;
                 gap: 2px;
             }
 
@@ -2433,21 +2433,89 @@
             }
 
             .yt-ad-ip-icon-btn svg {
-                width: var(--yt-delhi-icon-size);
-                height: var(--yt-delhi-icon-size);
+                width: 22px;
+                height: 22px;
                 fill: #fff;
                 display: block;
                 transition: transform 0.18s ease;
             }
 
+            #yt-ad-inline-preview-overlay.big-mode .yt-ad-ip-icon-btn svg {
+                width: 26px;
+                height: 26px;
+            }
+
+            .yt-ad-ip-icon-btn.subtitles-dim svg {
+                opacity: 0.35;
+            }
+
             .yt-ad-ip-icon-btn.play-circle {
-                background: rgba(15, 15, 15, 0.56);
+                background: rgba(15, 15, 15, 0.45);
                 backdrop-filter: blur(8px);
                 -webkit-backdrop-filter: blur(8px);
             }
 
             .yt-ad-ip-icon-btn.play-circle:hover {
-                background: rgba(45, 45, 45, 0.8);
+                background: rgba(45, 45, 45, 0.72);
+            }
+
+            /* 本家 .ytp-autonav-toggle-button 準拠の自動再生トグル */
+            .yt-ad-ip-autonav-btn {
+                width: 40px !important;
+                border-radius: 999px !important;
+            }
+
+            .yt-ad-ip-autonav-track {
+                width: 30px;
+                height: 16px;
+                border-radius: 999px;
+                background: rgba(255, 255, 255, 0.28);
+                position: relative;
+                display: inline-flex;
+                align-items: center;
+                transition: background 0.15s ease;
+            }
+
+            .yt-ad-ip-autonav-knob {
+                width: 16px;
+                height: 16px;
+                border-radius: 50%;
+                background: #fff;
+                position: absolute;
+                left: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                transition: transform 0.15s ease;
+            }
+
+            .yt-ad-ip-autonav-knob::before {
+                content: "";
+                width: 2px;
+                height: 7px;
+                background: #1a1a1a;
+                box-shadow: 3.5px 0 0 #1a1a1a;
+                margin-left: -3.5px;
+                border-radius: 1px;
+            }
+
+            .yt-ad-ip-autonav-btn.on .yt-ad-ip-autonav-track {
+                background: rgba(255, 255, 255, 0.52);
+            }
+
+            .yt-ad-ip-autonav-btn.on .yt-ad-ip-autonav-knob {
+                transform: translateX(14px);
+            }
+
+            .yt-ad-ip-autonav-btn.on .yt-ad-ip-autonav-knob::before {
+                width: 0;
+                height: 0;
+                background: transparent;
+                box-shadow: none;
+                margin-left: 2px;
+                border-top: 4px solid transparent;
+                border-bottom: 4px solid transparent;
+                border-left: 6px solid #1a1a1a;
             }
 
             .yt-ad-ip-icon-btn.settings-open svg {
@@ -2576,7 +2644,7 @@
 
             /* 時間 / ライブバッジピル (.ytp-time-display) */
             .yt-ad-ip-time-pill {
-                padding: 0 14px;
+                padding: 0 16px;
                 font-size: 13px;
                 font-weight: 500;
                 font-variant-numeric: tabular-nums;
@@ -2793,6 +2861,8 @@
             'M11.60 2.08L11.48 2.14L3.91 6.68C3.02 7.21 2.28 7.97 1.77 8.87C1.26 9.77 1.00 10.79 1 11.83V12.16L1.01 12.56C1.07 13.52 1.37 14.46 1.87 15.29C2.38 16.12 3.08 16.81 3.91 17.31L11.48 21.85C11.63 21.94 11.80 21.99 11.98 21.99C12.16 22.00 12.33 21.95 12.49 21.87C12.64 21.78 12.77 21.65 12.86 21.50C12.95 21.35 13 21.17 13 21V3C12.99 2.83 12.95 2.67 12.87 2.52C12.80 2.37 12.68 2.25 12.54 2.16C12.41 2.07 12.25 2.01 12.08 2.00C11.92 1.98 11.75 2.01 11.60 2.08ZM4.94 8.4V8.40L11 4.76V19.23L4.94 15.6C4.38 15.26 3.92 14.80 3.58 14.25C3.24 13.70 3.05 13.07 3.00 12.43L3 12.17V11.83C2.99 11.14 3.17 10.46 3.51 9.86C3.85 9.25 4.34 8.75 4.94 8.4ZM21.29 8.29L19 10.58L16.70 8.29L16.63 8.22C16.43 8.07 16.19 7.99 15.95 8.00C15.70 8.01 15.47 8.12 15.29 8.29C15.12 8.47 15.01 8.70 15.00 8.95C14.99 9.19 15.07 9.43 15.22 9.63L15.29 9.70L17.58 12L15.29 14.29C15.19 14.38 15.12 14.49 15.06 14.61C15.01 14.73 14.98 14.87 14.98 15.00C14.98 15.13 15.01 15.26 15.06 15.39C15.11 15.51 15.18 15.62 15.28 15.71C15.37 15.81 15.48 15.88 15.60 15.93C15.73 15.98 15.86 16.01 15.99 16.01C16.12 16.01 16.26 15.98 16.38 15.93C16.50 15.87 16.61 15.80 16.70 15.70L19 13.41L21.29 15.70L21.36 15.77C21.56 15.93 21.80 16.01 22.05 15.99C22.29 15.98 22.53 15.88 22.70 15.70C22.88 15.53 22.98 15.29 22.99 15.05C23.00 14.80 22.93 14.56 22.77 14.36L22.70 14.29L20.41 12L22.70 9.70C22.80 9.61 22.87 9.50 22.93 9.38C22.98 9.26 23.01 9.12 23.01 8.99C23.01 8.86 22.98 8.73 22.93 8.60C22.88 8.48 22.81 8.37 22.71 8.28C22.62 8.18 22.51 8.11 22.39 8.06C22.26 8.01 22.13 7.98 22.00 7.98C21.87 7.98 21.73 8.01 21.61 8.06C21.49 8.12 21.38 8.19 21.29 8.29Z',
         SETTINGS:
             'M12.84 1H11.15C10.72 .99 10.30 1.14 9.95 1.40C9.60 1.66 9.35 2.02 9.23 2.44L9.19 2.61C9.11 3.00 8.96 3.38 8.73 3.71C8.51 4.04 8.22 4.33 7.89 4.55L7.75 4.64C7.37 4.85 6.96 4.98 6.53 5.02C6.11 5.06 5.68 5.01 5.27 4.87C4.86 4.73 4.42 4.73 4.00 4.86C3.59 5.00 3.23 5.26 2.99 5.62L2.89 5.77L2.05 7.23C1.82 7.63 1.73 8.10 1.81 8.55C1.88 9.01 2.12 9.43 2.47 9.73L2.58 9.84C3.15 10.39 3.50 11.15 3.50 12L3.49 12.16C3.47 12.56 3.37 12.95 3.19 13.31C3.01 13.67 2.77 13.99 2.47 14.26C2.12 14.56 1.88 14.98 1.81 15.43C1.73 15.89 1.82 16.36 2.05 16.76L2.89 18.22L2.99 18.37C3.24 18.73 3.59 18.99 4.01 19.13C4.42 19.26 4.86 19.26 5.27 19.12L5.42 19.07C5.81 18.96 6.21 18.93 6.61 18.98C7.01 19.03 7.40 19.15 7.75 19.36L7.89 19.44C8.22 19.66 8.51 19.95 8.73 20.28C8.96 20.61 9.11 20.99 9.19 21.38C9.28 21.84 9.52 22.24 9.88 22.54C10.24 22.83 10.69 23.00 11.15 23H12.84C13.30 23.00 13.75 22.83 14.11 22.54C14.47 22.24 14.71 21.84 14.80 21.38C14.89 20.96 15.06 20.56 15.31 20.21C15.55 19.86 15.88 19.57 16.25 19.36L16.39 19.28C16.75 19.10 17.14 18.99 17.54 18.96C17.94 18.94 18.34 18.99 18.72 19.12L18.89 19.17C19.31 19.27 19.75 19.24 20.15 19.07C20.55 18.90 20.88 18.60 21.10 18.23L21.95 16.76C22.18 16.36 22.26 15.89 22.19 15.43C22.11 14.98 21.88 14.56 21.53 14.26C21.23 13.99 20.98 13.67 20.80 13.31C20.63 12.95 20.52 12.56 20.50 12.16L20.50 12C20.50 11.57 20.59 11.14 20.77 10.75C20.94 10.36 21.20 10.01 21.53 9.73C21.88 9.43 22.11 9.01 22.19 8.55C22.26 8.10 22.18 7.63 21.95 7.23L21.10 5.76C20.88 5.39 20.55 5.09 20.15 4.92C19.76 4.75 19.31 4.72 18.89 4.82L18.72 4.87C18.34 5.00 17.94 5.05 17.54 5.03C17.14 5.00 16.75 4.89 16.4 4.71L16.25 4.63C15.88 4.42 15.56 4.13 15.31 3.78C15.06 3.43 14.89 3.03 14.80 2.61C14.71 2.15 14.47 1.74 14.11 1.45C13.75 1.16 13.30 .99 12.84 1ZM11.15 3H12.84C12.98 3.70 13.26 4.36 13.68 4.94C14.09 5.52 14.63 6.01 15.25 6.37C15.87 6.72 16.55 6.94 17.26 7.01C17.97 7.08 18.69 6.99 19.37 6.76L20.21 8.23C19.67 8.69 19.24 9.27 18.94 9.92C18.65 10.57 18.50 11.28 18.5 12C18.50 12.71 18.65 13.42 18.95 14.07C19.24 14.72 19.67 15.29 20.21 15.76L19.37 17.23C18.69 16.99 17.97 16.91 17.26 16.98C16.55 17.05 15.86 17.27 15.25 17.63C14.63 17.98 14.09 18.47 13.68 19.05C13.26 19.63 12.98 20.29 12.84 21H11.15C11.01 20.29 10.73 19.63 10.31 19.05C9.90 18.47 9.36 17.98 8.75 17.62C8.13 17.27 7.44 17.05 6.73 16.98C6.02 16.91 5.30 16.99 4.62 17.23L3.78 15.76C4.32 15.29 4.75 14.71 5.05 14.06C5.34 13.41 5.49 12.71 5.5 12C5.50 11.28 5.34 10.57 5.05 9.92C4.75 9.27 4.32 8.69 3.78 8.23L4.62 6.76C5.30 7.00 6.02 7.08 6.73 7.01C7.44 6.94 8.13 6.72 8.75 6.37C9.36 6.01 9.90 5.52 10.31 4.94C10.73 4.36 11.01 3.70 11.15 3ZM12.00 8C10.94 8 9.92 8.42 9.17 9.17C8.42 9.92 8.00 10.93 8.00 12C8.00 13.06 8.42 14.07 9.17 14.82C9.92 15.57 10.94 16 12.00 16C13.06 16 14.08 15.57 14.83 14.82C15.58 14.07 16.00 13.06 16.00 12C16.00 10.93 15.58 9.92 14.83 9.17C14.08 8.42 13.06 8 12.00 8ZM12.00 10H12L12.20 10.01C12.69 10.06 13.15 10.29 13.48 10.65C13.81 11.02 14.00 11.50 14 12L13.99 12.20C13.95 12.58 13.80 12.95 13.55 13.25C13.31 13.55 12.98 13.78 12.62 13.90C12.25 14.02 11.85 14.03 11.48 13.93C11.11 13.83 10.77 13.62 10.51 13.34C10.25 13.05 10.08 12.69 10.02 12.31C9.96 11.93 10.01 11.54 10.17 11.18C10.32 10.83 10.58 10.53 10.91 10.32C11.23 10.11 11.61 10.00 12 10',
+        SUBTITLES:
+            'M21.20 3.01L21 3H3L2.79 3.01C2.30 3.06 1.84 3.29 1.51 3.65C1.18 4.02 .99 4.50 1 5V19L1.01 19.20C1.05 19.66 1.26 20.08 1.58 20.41C1.91 20.73 2.33 20.94 2.79 20.99L3 21H21L21.20 20.98C21.66 20.94 22.08 20.73 22.41 20.41C22.73 20.08 22.94 19.66 22.99 19.20L23 19V5C23.00 4.50 22.81 4.02 22.48 3.65C22.15 3.29 21.69 3.06 21.20 3.01ZM3 19V5H21V19H3ZM8 11H6C5.73 11 5.48 11.10 5.29 11.29C5.10 11.48 5 11.73 5 12C5 12.26 5.10 12.51 5.29 12.70C5.48 12.89 5.73 13 6 13H8C8.26 13 8.51 12.89 8.70 12.70C8.89 12.51 9 12.26 9 12C9 11.73 8.89 11.48 8.70 11.29C8.51 11.10 8.26 11 8 11ZM18 11H12C11.73 11 11.48 11.10 11.29 11.29C11.10 11.48 11 11.73 11 12C11 12.26 11.10 12.51 11.29 12.70C11.48 12.89 11.73 13 12 13H18C18.26 13 18.51 12.89 18.70 12.70C18.89 12.51 19 12.26 19 12C19 11.73 18.89 11.48 18.70 11.29C18.51 11.10 18.26 11 18 11ZM18 15H16C15.73 15 15.48 15.10 15.29 15.29C15.10 15.48 15 15.73 15 16C15 16.26 15.10 16.51 15.29 16.70C15.48 16.89 15.73 17 16 17H18C18.26 17 18.51 16.89 18.70 16.70C18.89 16.51 19 16.26 19 16C19 15.73 18.89 15.48 18.70 15.29C18.51 15.10 18.26 15 18 15ZM12 15H6C5.73 15 5.48 15.10 5.29 15.29C5.10 15.48 5 15.73 5 16C5 16.26 5.10 16.51 5.29 16.70C5.48 16.89 5.73 17 6 17H12C12.26 17 12.51 16.89 12.70 16.70C12.89 16.51 13 16.26 13 16C13 15.73 12.89 15.48 12.70 15.29C12.51 15.10 12.26 15 12 15Z',
         THEATER:
             'M21.20 3.01L21 3H3L2.79 3.01C2.30 3.06 1.84 3.29 1.51 3.65C1.18 4.02 .99 4.50 1 5V19L1.01 19.20C1.05 19.66 1.26 20.08 1.58 20.41C1.91 20.73 2.33 20.94 2.79 20.99L3 21H21L21.20 20.98C21.66 20.94 22.08 20.73 22.41 20.41C22.73 20.08 22.94 19.66 22.99 19.20L23 19V5C23.00 4.50 22.81 4.02 22.48 3.65C22.15 3.29 21.69 3.06 21.20 3.01ZM3 15V5H21V15H3ZM7.87 6.72L7.79 6.79L4.58 10L7.79 13.20C7.88 13.30 7.99 13.37 8.11 13.43C8.23 13.48 8.37 13.51 8.50 13.51C8.63 13.51 8.76 13.48 8.89 13.43C9.01 13.38 9.12 13.31 9.21 13.21C9.31 13.12 9.38 13.01 9.43 12.89C9.48 12.76 9.51 12.63 9.51 12.50C9.51 12.37 9.48 12.23 9.43 12.11C9.37 11.99 9.30 11.88 9.20 11.79L7.41 10L9.20 8.20L9.27 8.13C9.42 7.93 9.50 7.69 9.48 7.45C9.47 7.20 9.36 6.97 9.19 6.80C9.02 6.63 8.79 6.52 8.54 6.51C8.30 6.49 8.06 6.57 7.87 6.72ZM14.79 6.79C14.60 6.98 14.50 7.23 14.50 7.5C14.50 7.76 14.60 8.01 14.79 8.20L16.58 10L14.79 11.79L14.72 11.86C14.57 12.06 14.49 12.30 14.50 12.54C14.51 12.79 14.62 13.02 14.79 13.20C14.97 13.37 15.20 13.48 15.45 13.49C15.69 13.50 15.93 13.42 16.13 13.27L16.20 13.20L19.41 10L16.20 6.79C16.01 6.60 15.76 6.50 15.5 6.50C15.23 6.50 14.98 6.60 14.79 6.79ZM3 19V17H21V19H3Z',
         FULLSCREEN:
@@ -3215,7 +3285,53 @@
                 liveBadgeBtn,
             ]);
 
-            // 右側: 設定ボタン (YouTube 歯車 SVG + 再生速度 / 自動スキップ ポップアップ)
+            // 右側 1本統合ピル: [自動再生] [字幕] [設定] [シアター] [全画面] (本家 2026 Delhi UI と同一配置)
+            const autonavKnob = el('span', { className: 'yt-ad-ip-autonav-knob' });
+            const autonavTrack = el('span', { className: 'yt-ad-ip-autonav-track' }, [autonavKnob]);
+            const autonavBtn = el(
+                'button',
+                {
+                    id: 'yt-ad-ip-autonav-btn',
+                    className: 'yt-ad-ip-icon-btn yt-ad-ip-autonav-btn',
+                    type: 'button',
+                    'data-tooltip': '自動再生',
+                    'aria-label': '自動再生',
+                    onClick: (e) => {
+                        e.stopPropagation();
+                        const nativeToggle = getMoviePlayer()?.querySelector('.ytp-autonav-toggle');
+                        if (nativeToggle) {
+                            try {
+                                nativeToggle.click();
+                            } catch (_) {}
+                        }
+                        autonavBtn.classList.toggle('on');
+                    },
+                },
+                [autonavTrack]
+            );
+
+            const subtitlesSvg = createIconSvg('0 0 24 24', [YT_SVG_PATHS.SUBTITLES]);
+            const subtitlesBtn = el(
+                'button',
+                {
+                    id: 'yt-ad-ip-subtitles-btn',
+                    className: 'yt-ad-ip-icon-btn subtitles-dim',
+                    type: 'button',
+                    'data-tooltip': '字幕（c）',
+                    'aria-label': '字幕（c）',
+                    onClick: (e) => {
+                        e.stopPropagation();
+                        const nativeSub = getMoviePlayer()?.querySelector('.ytp-subtitles-button');
+                        if (nativeSub) {
+                            try {
+                                nativeSub.click();
+                            } catch (_) {}
+                        }
+                    },
+                },
+                [subtitlesSvg]
+            );
+
             const settingsSvg = createIconSvg('0 0 24 24', [YT_SVG_PATHS.SETTINGS]);
             const speedTag = el('span', { className: 'yt-ad-ip-speed-tag', textContent: '' });
             const settingsBtn = el(
@@ -3234,7 +3350,6 @@
                 },
                 [settingsSvg, speedTag]
             );
-            const settingsPill = el('div', { className: 'yt-ad-ip-delhi-pill yt-ad-ip-delhi-group' }, [settingsBtn]);
 
             // 設定ポップアップメニュー
             const speedRates = [
@@ -3331,7 +3446,10 @@
                 [fullscreenSvg]
             );
 
-            const screenPill = el('div', { className: 'yt-ad-ip-delhi-pill yt-ad-ip-delhi-group' }, [
+            const rightUnifiedPill = el('div', { className: 'yt-ad-ip-delhi-pill yt-ad-ip-delhi-group' }, [
+                autonavBtn,
+                subtitlesBtn,
+                settingsBtn,
                 theaterBtn,
                 fullscreenBtn,
             ]);
@@ -3343,8 +3461,7 @@
             ]);
             const ctrlRight = el('div', { className: 'yt-ad-ip-ctrl-right' }, [
                 settingsMenu,
-                settingsPill,
-                screenPill,
+                rightUnifiedPill,
             ]);
             const ctrlRow = el('div', { className: 'yt-ad-ip-ctrl-row' }, [ctrlLeft, ctrlRight]);
             const controls = el(
@@ -3403,6 +3520,8 @@
                 timeCurrentEl,
                 timeDurationEl,
                 liveBadgeBtn,
+                autonavBtn,
+                subtitlesBtn,
                 settingsBtn,
                 settingsMenu,
                 speedTag,
@@ -4423,6 +4542,11 @@
         ensureOverlayUI(moviePlayer);
         if (ui.titleText) {
             ui.titleText.textContent = moviePlayer.querySelector('.ytp-title-link')?.textContent?.trim() || '';
+        }
+        if (ui.autonavBtn) {
+            const checked = moviePlayer.querySelector('.ytp-autonav-toggle-button')?.getAttribute('aria-checked') === 'true';
+            if (checked) ui.autonavBtn.classList.add('on');
+            else ui.autonavBtn.classList.remove('on');
         }
         ui.returnBtn?.classList.remove('skip-ready');
         ui.overlay.classList.remove('no-controls', 'live-mode');

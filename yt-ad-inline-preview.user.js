@@ -3520,6 +3520,8 @@
                 timeCurrentEl,
                 timeDurationEl,
                 liveBadgeBtn,
+                autonavBtn,
+                subtitlesBtn,
                 settingsBtn,
                 settingsMenu,
                 speedTag,
@@ -4540,6 +4542,11 @@
         ensureOverlayUI(moviePlayer);
         if (ui.titleText) {
             ui.titleText.textContent = moviePlayer.querySelector('.ytp-title-link')?.textContent?.trim() || '';
+        }
+        if (ui.autonavBtn) {
+            const checked = moviePlayer.querySelector('.ytp-autonav-toggle-button')?.getAttribute('aria-checked') === 'true';
+            if (checked) ui.autonavBtn.classList.add('on');
+            else ui.autonavBtn.classList.remove('on');
         }
         ui.returnBtn?.classList.remove('skip-ready');
         ui.overlay.classList.remove('no-controls', 'live-mode');

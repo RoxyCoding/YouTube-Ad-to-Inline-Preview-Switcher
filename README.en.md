@@ -1,5 +1,9 @@
 # YouTube Ad to Inline Preview Switcher
 
+[Japanese](README.md)
+
+---
+
 When an ad plays while you are watching a YouTube video or live stream, this script keeps the ad playing in the background and automatically switches the foreground player to an inline preview of the video or stream (MSE DASH / Live DASH).
 
 When the ad finishes, the player automatically returns to the original video or stream.

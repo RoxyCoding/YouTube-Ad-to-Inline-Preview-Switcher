@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Classic Sidebar Restorer (Bonus)
 // @name:ja      YouTube 旧左サイドバー復元スクリプト（Fox新UI解除）
-// @namespace    https://github.com/yt-ad-inline-preview
+// @namespace    https://github.com/youtube-plus
 // @version      2.1.0
 // @description  最近ロールアウトされたYouTubeの新左サイドバー（fox-layout：折りたたみ矢印・左のカーブ縦線・インデントによる文字切れ・ホバー拡大等）を、旧バージョン風の左揃えコンパクト表示に戻します（右の関連動画欄には一切干渉しません）。
 // @author       Roxy

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Page Ad Hider (Bonus)
 // @name:ja      YouTube ページ内広告非表示スクリプト（ホーム・検索・サイドバー等）
-// @namespace    https://github.com/yt-ad-inline-preview
+// @namespace    https://github.com/youtube-plus
 // @version      1.0.0
 // @description  YouTubeのホーム画面・検索結果・関連動画サイドバー等に表示される動画以外の広告を非表示にします（動画プレイヤー内の広告処理には干渉しません）。
 // @author       Roxy
@@ -18,6 +18,49 @@
     window.__YT_PAGE_AD_HIDER_ACTIVE__ = true;
 
     const STYLE_ID = 'yt-page-ad-hider-style';
+    let disabledForPremium = false;
+
+    function isYouTubePremiumUser() {
+        try {
+            const logoData = window.ytInitialData?.topbar?.desktopTopbarRenderer?.logo?.topbarLogoRenderer;
+            const iconType = logoData?.iconImage?.iconType || '';
+            if (iconType === 'YOUTUBE_PREMIUM_LOGO' || iconType === 'YOUTUBE_RED_LOGO') {
+                return true;
+            }
+            const tooltip = logoData?.tooltipText?.runs?.map((r) => r.text).join('') || '';
+            if (/premium/i.test(tooltip)) {
+                return true;
+            }
+        } catch (_) {}
+
+        if (
+            document.querySelector(
+                'ytd-topbar-logo-renderer ytd-logo[is-red-logo], ytd-logo[is-red-logo], ytd-topbar-logo-renderer a#logo[title*="Premium"], ytd-logo #logo-icon svg[id^="yt-ringo2-red-svg"]'
+            )
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    function disableForPremiumIfNeeded() {
+        if (disabledForPremium) return true;
+        if (!isYouTubePremiumUser()) return false;
+
+        disabledForPremium = true;
+        document.documentElement?.classList.add('yt-pah-premium-disabled');
+        const styleEl = document.getElementById(STYLE_ID);
+        if (styleEl && styleEl.parentNode) {
+            styleEl.parentNode.removeChild(styleEl);
+        }
+        document.querySelectorAll('.yt-pah-hidden').forEach((el) => {
+            el.classList.remove('yt-pah-hidden');
+        });
+        try {
+            observer.disconnect();
+        } catch (_) {}
+        return true;
+    }
 
     const HIDE_CSS = `
         #masthead-ad,
@@ -83,6 +126,7 @@
     ].join(',');
 
     function injectCss() {
+        if (disabledForPremium) return;
         if (document.getElementById(STYLE_ID)) return;
         const root = document.head || document.documentElement;
         if (!root) return;
@@ -128,10 +172,11 @@
 
     let scheduled = false;
     function scheduleSweep() {
-        if (scheduled) return;
+        if (disabledForPremium || scheduled) return;
         scheduled = true;
         const run = () => {
             scheduled = false;
+            if (disableForPremiumIfNeeded()) return;
             injectCss();
             hideAdContainers(document);
         };
@@ -142,9 +187,8 @@
         }
     }
 
-    injectCss();
-
     const observer = new MutationObserver((mutations) => {
+        if (disabledForPremium) return;
         for (const m of mutations) {
             if (m.addedNodes && m.addedNodes.length > 0) {
                 scheduleSweep();
@@ -154,12 +198,17 @@
     });
 
     function startObserving() {
+        if (disableForPremiumIfNeeded()) return;
         injectCss();
         hideAdContainers(document);
         const target = document.documentElement || document.body;
         if (target) {
             observer.observe(target, { childList: true, subtree: true });
         }
+    }
+
+    if (!disableForPremiumIfNeeded()) {
+        injectCss();
     }
 
     window.addEventListener('yt-navigate-finish', scheduleSweep);

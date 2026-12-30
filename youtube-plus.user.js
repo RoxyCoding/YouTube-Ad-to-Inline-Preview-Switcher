@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         YouTube Ad to Inline Preview Switcher
-// @name:ja      YouTube 広告中インラインプレビュー切り替えスクリプト
-// @namespace    https://github.com/yt-ad-inline-preview
+// @name         YouTube Plus
+// @name:ja      YouTube Plus（広告中インラインプレビュー切り替え＋カスタムロゴ）
+// @namespace    https://github.com/youtube-plus
 // @version      2.0.3
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
 // @author       Roxy
@@ -49,7 +49,7 @@
 
     function log(...args) {
         if (CONFIG.DEBUG) {
-            console.log('[YT-Ad-InlinePreview]', ...args);
+            console.log('[YouTube Plus]', ...args);
         }
     }
 
@@ -120,9 +120,95 @@
         lastAdEndMs: 0,
         lastLiveSnapMs: 0,
         prewarm: null,
+        disabledForPremium: false,
     };
 
     let captureCanvas = null;
+    let mainTickTimer = null;
+
+    function isYouTubePremiumUser() {
+        try {
+            const logoData = pageWin.ytInitialData?.topbar?.desktopTopbarRenderer?.logo?.topbarLogoRenderer;
+            const iconType = logoData?.iconImage?.iconType || '';
+            if (iconType === 'YOUTUBE_PREMIUM_LOGO' || iconType === 'YOUTUBE_RED_LOGO') {
+                return true;
+            }
+            const tooltip = logoData?.tooltipText?.runs?.map((r) => r.text).join('') || '';
+            if (/premium/i.test(tooltip)) {
+                return true;
+            }
+        } catch (_) {}
+
+        if (
+            document.querySelector(
+                'ytd-topbar-logo-renderer ytd-logo[is-red-logo], ytd-logo[is-red-logo], ytd-topbar-logo-renderer a#logo[title*="Premium"], ytd-logo #logo-icon svg[id^="yt-ringo2-red-svg"]'
+            )
+        ) {
+            return true;
+        }
+        return false;
+    }
+
+    function revertYouTubePlusLogoChanges() {
+        try {
+            if (typeof closeYouTubePlusMenu === 'function') closeYouTubePlusMenu();
+        } catch (_) {}
+        if (typeof ytPlusBoostPreviewTimer !== 'undefined' && ytPlusBoostPreviewTimer) {
+            clearTimeout(ytPlusBoostPreviewTimer);
+            ytPlusBoostPreviewTimer = null;
+            ytPlusBoostPreviewActive = false;
+        }
+        const root = document.documentElement;
+        if (root) {
+            root.classList.remove('yt-plus-ad-boost');
+            root.removeAttribute('data-yt-plus-theme');
+            root.removeAttribute('data-yt-plus-motion');
+        }
+        const svgs = document.querySelectorAll('ytd-logo #logo-icon svg[data-yt-plus-applied="1"]');
+        for (const svg of svgs) {
+            svg.removeAttribute('data-yt-plus-applied');
+            svg.querySelectorAll('defs[data-yt-plus-defs="1"], g.yt-plus-wordmark, g.yt-plus-sparkles, [data-yt-plus-gloss="1"]').forEach((n) => n.remove());
+            svg.querySelectorAll('.yt-plus-yt-wordmark').forEach((n) => n.classList.remove('yt-plus-yt-wordmark'));
+        }
+        const ccs = document.querySelectorAll('#country-code[data-yt-plus-cc="1"]');
+        for (const cc of ccs) {
+            const orig = cc.querySelector('.yt-plus-cc-orig')?.textContent || '';
+            cc.removeAttribute('data-yt-plus-cc');
+            cc.classList.remove('yt-plus-cc-enhanced');
+            cc.textContent = orig;
+        }
+    }
+
+    function checkAndHandlePremium() {
+        if (state.disabledForPremium) return true;
+        if (!isYouTubePremiumUser()) return false;
+
+        state.disabledForPremium = true;
+        log('YouTube Premium detected; disabling YouTube Plus features.');
+
+        if (state.isSwitching) {
+            try {
+                exitAdPreviewMode(false);
+            } catch (_) {}
+        }
+        state.prewarm = null;
+
+        if (mainTickTimer) {
+            clearInterval(mainTickTimer);
+            mainTickTimer = null;
+        }
+        try {
+            playerClassObserver?.disconnect?.();
+        } catch (_) {}
+
+        revertYouTubePlusLogoChanges();
+
+        const styleEl = document.getElementById('yt-ad-inline-preview-styles');
+        if (styleEl && styleEl.parentNode) {
+            styleEl.parentNode.removeChild(styleEl);
+        }
+        return true;
+    }
 
     let ui = null;
     const hookedMainMediaSet = new WeakSet();
@@ -685,6 +771,7 @@
     }
 
     function prewarmVideoStream(videoId, forcePreRollHint = false) {
+        if (state.disabledForPremium || checkAndHandlePremium()) return null;
         if (!videoId) return null;
         const MS = pageWin.MediaSource || window.MediaSource;
         if (typeof MS !== 'function') return null;
@@ -3953,6 +4040,7 @@
     }
 
     function applyYouTubePlusLogo() {
+        if (state.disabledForPremium || checkAndHandlePremium()) return;
         loadYouTubePlusPrefs();
         syncYouTubePlusBoostState();
 
@@ -3964,13 +4052,18 @@
             pageWin.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
         for (const svg of svgs) {
+            // YouTube Premium ロゴには一切干渉しない
+            if (svg.closest('ytd-logo[is-red-logo]') || /^yt-ringo2-red-svg/i.test(svg.id || '')) {
+                checkAndHandlePremium();
+                return;
+            }
             const renderer = svg.closest('ytd-topbar-logo-renderer');
             if (renderer) {
                 enhanceCountryCode(renderer);
                 if (renderer.getAttribute('data-yt-plus-ctx') !== '1') {
                     renderer.setAttribute('data-yt-plus-ctx', '1');
                     renderer.addEventListener('contextmenu', (e) => {
-                        if (e.shiftKey) return;
+                        if (state.disabledForPremium || e.shiftKey) return;
                         e.preventDefault();
                         e.stopPropagation();
                         openYouTubePlusMenu(renderer.getBoundingClientRect());
@@ -6493,6 +6586,7 @@
     }
 
     function tick() {
+        if (checkAndHandlePremium()) return;
         injectStyles();
         applyYouTubePlusLogo();
 
@@ -6701,19 +6795,21 @@
         true
     );
 
-    setInterval(() => {
+    mainTickTimer = setInterval(() => {
+        if (checkAndHandlePremium()) return;
         attachPlayerObserver();
         tick();
     }, CONFIG.POLL_INTERVAL_MS);
 
     if (document.readyState === 'loading') {
-        const bootId = getUrlVideoId();
-        if (bootId) prewarmVideoStream(bootId);
         document.addEventListener('DOMContentLoaded', () => {
+            if (checkAndHandlePremium()) return;
+            const bootId = getUrlVideoId();
+            if (bootId) prewarmVideoStream(bootId);
             attachPlayerObserver();
             tick();
         });
-    } else {
+    } else if (!checkAndHandlePremium()) {
         attachPlayerObserver();
         tick();
     }

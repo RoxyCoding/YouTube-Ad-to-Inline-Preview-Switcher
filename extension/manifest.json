@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "YouTube Ad to Inline Preview Switcher",
+  "name": "YouTube Plus",
   "version": "2.0.3",
   "description": "YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に切り替え、広告終了後に元のプレイヤーへ戻します。",
   "permissions": [

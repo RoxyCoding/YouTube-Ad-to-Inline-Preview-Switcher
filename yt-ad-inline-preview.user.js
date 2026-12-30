@@ -39,7 +39,7 @@
     const CONFIG = {
         POLL_INTERVAL_MS: 180,
         AD_END_DEBOUNCE_MS: 100,
-        HANDOVER_MAX_WAIT_MS: 360,
+        HANDOVER_MAX_WAIT_MS: 1500,
         TIER1_TIMEOUT_MS: 2400,
         DIRECT_STREAM_TIMEOUT_MS: 5000,
         CONTROLS_HIDE_MS: 2500,
@@ -292,16 +292,34 @@
         if (headers['X-YouTube-Client-Version']) {
             safeHeaders['X-YouTube-Client-Version'] = headers['X-YouTube-Client-Version'];
         }
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = setTimeout(() => {
+            try {
+                ctrl?.abort();
+            } catch (_) {}
+        }, 6000);
         return pageWin
             .fetch(url, {
                 method: 'POST',
                 credentials: anonymous ? 'omit' : 'same-origin',
                 headers: safeHeaders,
                 body: bodyStr,
+                signal: ctrl?.signal,
             })
             .then((r) => {
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
                 return r.json();
+            })
+            .catch((err) => {
+                if (err && err.name === 'AbortError') {
+                    const tErr = new Error('Fetch POST timeout');
+                    tErr.isTimeout = true;
+                    throw tErr;
+                }
+                throw err;
+            })
+            .finally(() => {
+                clearTimeout(timer);
             });
     }
 
@@ -326,7 +344,7 @@
                         const tErr = new Error('Media GM_xhr hard timeout');
                         tErr.isTimeout = true;
                         reject(tErr);
-                    }, 12000);
+                    }, 5500);
 
                     reqHandle = gmXhr({
                         method: 'GET',
@@ -336,7 +354,7 @@
                         headers: {
                             'User-Agent': userAgent,
                         },
-                        timeout: 11500,
+                        timeout: 5200,
                         onload(res) {
                             if (settled) return;
                             settled = true;
@@ -367,10 +385,18 @@
                 });
             }
 
+            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+            const hardTimer = setTimeout(() => {
+                try {
+                    ctrl?.abort();
+                } catch (_) {}
+            }, 5500);
+
             return pageWin
                 .fetch(rangedUrl, {
                     method: 'GET',
                     credentials: 'omit',
+                    signal: ctrl?.signal,
                 })
                 .then((r) => {
                     if (!r.ok) {
@@ -379,6 +405,17 @@
                         throw httpErr;
                     }
                     return r.arrayBuffer();
+                })
+                .catch((err) => {
+                    if (err && err.name === 'AbortError') {
+                        const tErr = new Error('Media fetch timeout');
+                        tErr.isTimeout = true;
+                        throw tErr;
+                    }
+                    throw err;
+                })
+                .finally(() => {
+                    clearTimeout(hardTimer);
                 });
         };
 
@@ -443,14 +480,34 @@
             });
         }
 
-        return pageWin.fetch(url, { method: 'GET', credentials: 'omit' }).then((r) => {
-            if (!r.ok) {
-                const err = new Error(`Text fetch HTTP ${r.status}`);
-                err.status = r.status;
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const hardTimer = setTimeout(() => {
+            try {
+                ctrl?.abort();
+            } catch (_) {}
+        }, 6500);
+
+        return pageWin
+            .fetch(url, { method: 'GET', credentials: 'omit', signal: ctrl?.signal })
+            .then((r) => {
+                if (!r.ok) {
+                    const err = new Error(`Text fetch HTTP ${r.status}`);
+                    err.status = r.status;
+                    throw err;
+                }
+                return r.text();
+            })
+            .catch((err) => {
+                if (err && err.name === 'AbortError') {
+                    const tErr = new Error('Text fetch timeout');
+                    tErr.isTimeout = true;
+                    throw tErr;
+                }
                 throw err;
-            }
-            return r.text();
-        });
+            })
+            .finally(() => {
+                clearTimeout(hardTimer);
+            });
     }
 
     // =========================================================================
@@ -632,7 +689,7 @@
         const MS = pageWin.MediaSource || window.MediaSource;
         if (typeof MS !== 'function') return null;
         const now = Date.now();
-        if (state.prewarm && state.prewarm.videoId === videoId && now - state.prewarm.createdAt < 90000) {
+        if (state.prewarm && state.prewarm.videoId === videoId && now - state.prewarm.createdAt < 45000) {
             return state.prewarm;
         }
 
@@ -710,7 +767,7 @@
         }
 
         const prewarmEntry =
-            state.prewarm && state.prewarm.videoId === videoId && Date.now() - state.prewarm.createdAt < 90000
+            state.prewarm && state.prewarm.videoId === videoId && Date.now() - state.prewarm.createdAt < 45000
                 ? state.prewarm
                 : null;
 
@@ -1280,6 +1337,8 @@
             const vSegMap = new Map(vSegs.map((s) => [s.seq, s.url]));
             const aSegMap = new Map(aSegs.map((s) => [s.seq, s.url]));
             let lastMpdRefreshMs = Date.now();
+            let liveMpdUrlFetchedAt = prewarmData?.createdAt || Date.now();
+            let liveRefreshCount = 0;
             let activeRefresh = null;
             let vMissCount = 0;
             let aMissCount = 0;
@@ -1288,11 +1347,13 @@
                 if (activeRefresh) return activeRefresh;
                 activeRefresh = (async () => {
                     if (forceNewPlayerToken) {
-                        log('Refreshing live DASH manifest URL after 403...');
-                        const fresh = await fetchVrOrAndroidStreams(videoId, sessionToken);
+                        liveRefreshCount += 1;
+                        log(`Refreshing live DASH manifest URL (attempt #${liveRefreshCount})...`);
+                        const fresh = await fetchVrOrAndroidStreams(videoId, sessionToken, liveRefreshCount);
                         if (fresh?.dashManifestUrl) {
                             currentMpdUrl = fresh.dashManifestUrl;
                             if (fresh.userAgent) currentUa = fresh.userAgent;
+                            liveMpdUrlFetchedAt = Date.now();
                         }
                         vSegMap.clear();
                         aSegMap.clear();
@@ -1336,7 +1397,7 @@
                     if (!buf || buf.byteLength < 128) return null;
                     return buf;
                 } catch (err) {
-                    if (err && err.status === 403 && !closed && sessionToken === state.activeSessionToken) {
+                    if (err && (err.status === 403 || err.isTimeout) && !closed && sessionToken === state.activeSessionToken) {
                         const ok = await refreshLiveManifest(true);
                         if (ok && !closed) {
                             const freshUrl = buildNextSeqUrl(isVideo ? vTrack : aTrack, map, seq);
@@ -1427,8 +1488,10 @@
                             }
                         }
 
-                        // 定期的に MPD を更新して最新ライブセグメント一覧を維持
-                        if (Date.now() - lastMpdRefreshMs > 4500) {
+                        // 定期的に MPD を更新（35秒経過時は URL 自体も新鮮なトークンへ先回りローテーション）
+                        if (Date.now() - liveMpdUrlFetchedAt > 35000) {
+                            await refreshLiveManifest(true).catch(() => {});
+                        } else if (Date.now() - lastMpdRefreshMs > 4500) {
                             await refreshLiveManifest(false).catch(() => {});
                         }
 
@@ -1527,6 +1590,7 @@
         const mediaSource = new MS();
         const objectUrl = URLApi.createObjectURL(mediaSource);
         let closed = false;
+        let watchdogTimer = null;
 
         const vid = el('video', {
             id: 'yt-ad-ip-mse-video',
@@ -1539,6 +1603,10 @@
 
         state.activeMseCleanup = () => {
             closed = true;
+            if (watchdogTimer) {
+                clearInterval(watchdogTimer);
+                watchdogTimer = null;
+            }
             setTimeout(() => {
                 try {
                     URLApi.revokeObjectURL(objectUrl);
@@ -1631,8 +1699,9 @@
             let currentUa = userAgent;
             let activeRefreshPromise = null;
             let refreshCount = 0;
+            let urlFetchedAt = prewarmData?.createdAt || Date.now();
 
-            // ANDROID_VR 等は 15秒〜1分前後以降の連続レンジ要求で HTTP 403 / 帯域制限を返すため、
+            // ANDROID_VR 等は 45秒〜1分前後以降の連続レンジ要求で HTTP 403 / 帯域制限を返すため、
             // 毎回クライアント/認証プロファイルをローテーションしながら同一 itag の新鮮な URL を再取得する
             const refreshStreamUrlsOn403 = async () => {
                 if (activeRefreshPromise) return activeRefreshPromise;
@@ -1646,6 +1715,9 @@
                     if (newVid?.url) currentVideoUrl = newVid.url;
                     if (newAud?.url) currentAudioUrl = newAud.url;
                     if (fresh.userAgent) currentUa = fresh.userAgent;
+                    if (newVid?.url || newAud?.url) {
+                        urlFetchedAt = Date.now();
+                    }
                     return Boolean(newVid?.url || newAud?.url);
                 })().finally(() => {
                     activeRefreshPromise = null;
@@ -1660,25 +1732,31 @@
                 const endByte = segments[toIdx].endByte;
                 const getUrl = () => (isVideo ? currentVideoUrl : currentAudioUrl);
 
-                try {
-                    const buf = await httpGetByteRange(getUrl(), startByte, endByte, currentUa);
-                    return { buf, nextIdx: toIdx + 1 };
-                } catch (err) {
-                    // 403 失効だけでなく、約1分後の帯域スロットリングによるタイムアウト時にも新鮮な URL へ張り替える
-                    if (
-                        err &&
-                        (err.status === 403 || err.isTimeout) &&
-                        !closed &&
-                        sessionToken === state.activeSessionToken
-                    ) {
-                        const refreshed = await refreshStreamUrlsOn403();
-                        if (refreshed && !closed && sessionToken === state.activeSessionToken) {
-                            const buf = await httpGetByteRange(getUrl(), startByte, endByte, currentUa);
-                            return { buf, nextIdx: toIdx + 1 };
-                        }
+                let lastErr = null;
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    if (closed || sessionToken !== state.activeSessionToken) {
+                        return { buf: null, nextIdx: fromIdx };
                     }
-                    throw err;
+                    try {
+                        const buf = await httpGetByteRange(getUrl(), startByte, endByte, currentUa);
+                        return { buf, nextIdx: toIdx + 1 };
+                    } catch (err) {
+                        lastErr = err;
+                        // 403 失効・約1分前後の帯域スロットリングによるタイムアウト時は最大2回まで別プロファイルへローテーション再取得
+                        if (
+                            attempt < 2 &&
+                            err &&
+                            (err.status === 403 || err.isTimeout) &&
+                            !closed &&
+                            sessionToken === state.activeSessionToken
+                        ) {
+                            const refreshed = await refreshStreamUrlsOn403();
+                            if (refreshed) continue;
+                        }
+                        throw err;
+                    }
                 }
+                throw lastErr || new Error('MSE batch failed');
             };
 
             // 最速起動: 先頭1セグメントのみ即投入してすぐ再生開始（プリウォーム済みならネットワーク待ち 0ms!）
@@ -1796,10 +1874,45 @@
                 tryJumpMicroGap();
             });
 
-            // 映像・音声並列バッファポンプ ＋ 古いバッファ破棄 ＋ 映像単独枯渇ウォッチドッグ
+            // 映像・音声並列バッファポンプ ＋ 古いバッファ破棄 ＋ 独立ウォッチドッグ
+            //   ※ pumpLoop がネットワーク待ち中でも、独立ウォッチドッグ(250ms)が
+            //      35秒先回りURL更新・マイクロギャップ救出・一時停止復帰を止めずに実行し続ける
             let lastProgressTime = targetStart;
             let stalledTicks = 0;
             let videoDryTicks = 0;
+            let wdLastTime = targetStart;
+            let wdStalledTicks = 0;
+
+            watchdogTimer = setInterval(() => {
+                if (closed || sessionToken !== state.activeSessionToken) {
+                    if (watchdogTimer) {
+                        clearInterval(watchdogTimer);
+                        watchdogTimer = null;
+                    }
+                    return;
+                }
+                if (Date.now() - urlFetchedAt > 35000 && !activeRefreshPromise) {
+                    refreshStreamUrlsOn403().catch(() => {});
+                }
+                if (!state.userPausedPreview && vid.paused && !vid.ended && vid.readyState >= 2) {
+                    vid.play().catch(() => {});
+                }
+                if (!state.userPausedPreview && !vid.paused && !vid.ended) {
+                    const cur = vid.currentTime;
+                    if (Math.abs(cur - wdLastTime) < 0.015) {
+                        wdStalledTicks += 1;
+                        if (wdStalledTicks >= 2 && tryJumpMicroGap(wdStalledTicks >= 4)) {
+                            wdStalledTicks = 0;
+                            wdLastTime = vid.currentTime;
+                        } else if (wdStalledTicks === 8 || wdStalledTicks === 16) {
+                            refreshStreamUrlsOn403().catch(() => {});
+                        }
+                    } else {
+                        wdLastTime = cur;
+                        wdStalledTicks = 0;
+                    }
+                }
+            }, 250);
 
             (async function pumpLoop() {
                 while (!closed && sessionToken === state.activeSessionToken && mediaSource.readyState === 'open') {
@@ -1810,6 +1923,11 @@
                         // YouTube側のスクリプトやDOM移動で意図せずpauseされた場合は即座に再開
                         if (!state.userPausedPreview && vid.paused && !vid.ended && vid.readyState >= 2) {
                             vid.play().catch(() => {});
+                        }
+
+                        // 約45〜60秒の帯域スロットリング崖に当たる前（35秒経過時）に裏で URL を新鮮なものへ先回り更新
+                        if (Date.now() - urlFetchedAt > 35000 && !activeRefreshPromise) {
+                            refreshStreamUrlsOn403().catch(() => {});
                         }
 
                         // 再生中にマイクロギャップや URL 失効で currentTime が停滞した場合は自動リカバリ
@@ -3105,7 +3223,7 @@
                 word-break: break-all;
             }
 
-            /* YouTube / Plus 交互キネティック・ホログラフィックロゴ */
+            /* YouTube / Plus キネティック・ロゴ（テーマ切替 / 3種モーション / 国コード連動 / 広告ブースト連動） */
             :root {
                 --yt-plus-c0: #ff0033;
                 --yt-plus-c1: #e11d48;
@@ -3115,7 +3233,16 @@
                 --yt-plus-sparkle-1: #ff0033;
                 --yt-plus-sparkle-2: #0284c7;
                 --yt-plus-sparkle-3: #9333ea;
+                --yt-plus-bloom: #ff0055;
                 --yt-plus-hover-shadow: drop-shadow(0 0 6px rgba(255, 0, 51, 0.45));
+                --yt-plus-boost-shadow-a: drop-shadow(0 0 6px rgba(255, 0, 51, 0.55));
+                --yt-plus-boost-shadow-b: drop-shadow(0 0 13px rgba(255, 0, 85, 0.92));
+                --yt-plus-cc-grad: linear-gradient(135deg, #ff0033, #ff2a85, #0284c7);
+                --yt-plus-menu-bg: rgba(255, 255, 255, 0.94);
+                --yt-plus-menu-fg: #141414;
+                --yt-plus-menu-muted: #606060;
+                --yt-plus-menu-border: rgba(0, 0, 0, 0.12);
+                --yt-plus-menu-chip-bg: rgba(0, 0, 0, 0.05);
             }
 
             html[dark],
@@ -3128,7 +3255,100 @@
                 --yt-plus-sparkle-1: #ffffff;
                 --yt-plus-sparkle-2: #7dd3fc;
                 --yt-plus-sparkle-3: #ff2a85;
+                --yt-plus-bloom: #ff0055;
                 --yt-plus-hover-shadow: drop-shadow(0 0 9px rgba(255, 0, 85, 0.78));
+                --yt-plus-boost-shadow-a: drop-shadow(0 0 8px rgba(255, 0, 85, 0.72));
+                --yt-plus-boost-shadow-b: drop-shadow(0 0 16px rgba(255, 42, 133, 1));
+                --yt-plus-cc-grad: linear-gradient(135deg, #ff0033, #ff2a85, #7dd3fc);
+                --yt-plus-menu-bg: rgba(18, 18, 22, 0.94);
+                --yt-plus-menu-fg: #f4f4f6;
+                --yt-plus-menu-muted: #a1a1aa;
+                --yt-plus-menu-border: rgba(255, 255, 255, 0.14);
+                --yt-plus-menu-chip-bg: rgba(255, 255, 255, 0.07);
+            }
+
+            /* テーマプリセット: ゴールド・ラグジュアリー */
+            html[data-yt-plus-theme="gold"] {
+                --yt-plus-c0: #b45309;
+                --yt-plus-c1: #d97706;
+                --yt-plus-c2: #f59e0b;
+                --yt-plus-c3: #fde68a;
+                --yt-plus-c4: #b45309;
+                --yt-plus-sparkle-1: #d97706;
+                --yt-plus-sparkle-2: #f59e0b;
+                --yt-plus-sparkle-3: #92400e;
+                --yt-plus-bloom: #f59e0b;
+                --yt-plus-hover-shadow: drop-shadow(0 0 8px rgba(245, 158, 11, 0.65));
+                --yt-plus-boost-shadow-a: drop-shadow(0 0 8px rgba(245, 158, 11, 0.7));
+                --yt-plus-boost-shadow-b: drop-shadow(0 0 15px rgba(253, 224, 71, 0.95));
+                --yt-plus-cc-grad: linear-gradient(135deg, #d97706, #fbbf24, #fef08a);
+            }
+
+            html[dark][data-yt-plus-theme="gold"] {
+                --yt-plus-c0: #d97706;
+                --yt-plus-c1: #fbbf24;
+                --yt-plus-c2: #fffbeb;
+                --yt-plus-c3: #fde047;
+                --yt-plus-c4: #f59e0b;
+                --yt-plus-sparkle-1: #fffbeb;
+                --yt-plus-sparkle-2: #fde047;
+                --yt-plus-sparkle-3: #f59e0b;
+            }
+
+            /* テーマプリセット: クリムゾン・ノワール */
+            html[data-yt-plus-theme="crimson"] {
+                --yt-plus-c0: #991b1b;
+                --yt-plus-c1: #ff0033;
+                --yt-plus-c2: #ff4d6d;
+                --yt-plus-c3: #1f1f23;
+                --yt-plus-c4: #dc2626;
+                --yt-plus-sparkle-1: #ff0033;
+                --yt-plus-sparkle-2: #ff4d6d;
+                --yt-plus-sparkle-3: #991b1b;
+                --yt-plus-bloom: #ff0033;
+                --yt-plus-hover-shadow: drop-shadow(0 0 9px rgba(255, 0, 51, 0.75));
+                --yt-plus-boost-shadow-a: drop-shadow(0 0 8px rgba(255, 0, 51, 0.75));
+                --yt-plus-boost-shadow-b: drop-shadow(0 0 16px rgba(255, 46, 84, 1));
+                --yt-plus-cc-grad: linear-gradient(135deg, #ff0033, #ff4d6d, #ffffff);
+            }
+
+            html[dark][data-yt-plus-theme="crimson"] {
+                --yt-plus-c0: #ff0033;
+                --yt-plus-c1: #ff3b5c;
+                --yt-plus-c2: #ffffff;
+                --yt-plus-c3: #ff0033;
+                --yt-plus-c4: #991b1b;
+                --yt-plus-sparkle-1: #ffffff;
+                --yt-plus-sparkle-2: #ff4d6d;
+                --yt-plus-sparkle-3: #ff0033;
+            }
+
+            /* テーマプリセット: サイバーシアン */
+            html[data-yt-plus-theme="cyber"] {
+                --yt-plus-c0: #0284c7;
+                --yt-plus-c1: #06b6d4;
+                --yt-plus-c2: #6366f1;
+                --yt-plus-c3: #0ea5e9;
+                --yt-plus-c4: #2563eb;
+                --yt-plus-sparkle-1: #06b6d4;
+                --yt-plus-sparkle-2: #6366f1;
+                --yt-plus-sparkle-3: #0284c7;
+                --yt-plus-bloom: #06b6d4;
+                --yt-plus-hover-shadow: drop-shadow(0 0 9px rgba(6, 182, 212, 0.72));
+                --yt-plus-boost-shadow-a: drop-shadow(0 0 8px rgba(6, 182, 212, 0.75));
+                --yt-plus-boost-shadow-b: drop-shadow(0 0 16px rgba(56, 189, 248, 1));
+                --yt-plus-cc-grad: linear-gradient(135deg, #06b6d4, #38bdf8, #818cf8);
+            }
+
+            html[dark][data-yt-plus-theme="cyber"] {
+                --yt-plus-c0: #06b6d4;
+                --yt-plus-c1: #38bdf8;
+                --yt-plus-c2: #ffffff;
+                --yt-plus-c3: #818cf8;
+                --yt-plus-c4: #22d3ee;
+                --yt-plus-sparkle-1: #ffffff;
+                --yt-plus-sparkle-2: #22d3ee;
+                --yt-plus-sparkle-3: #818cf8;
             }
 
             .yt-plus-holo-0 { stop-color: var(--yt-plus-c0); }
@@ -3144,26 +3364,363 @@
                 overflow: visible !important;
             }
 
-            ytd-logo #logo-icon {
-                transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.2, 1), filter 0.28s ease;
+            /* === モーション1: グライド＆スタッガー（10秒間隔 / 20秒周期） === */
+            @keyframes yt-plus-yt-glide {
+                0%, 47% { opacity: 1; transform: translateY(0); }
+                50% { opacity: 0; transform: translateY(-4.5px); }
+                96.9% { opacity: 0; transform: translateY(4.5px); }
+                100% { opacity: 1; transform: translateY(0); }
             }
 
-            ytd-logo:hover #logo-icon {
-                transform: scale(1.06);
-                filter: var(--yt-plus-hover-shadow);
+            @keyframes yt-plus-letter-glide {
+                0%, 48.5% { opacity: 0; transform: translateY(5.8px); }
+                51.5% { opacity: 1; transform: translateY(-0.9px); }
+                53%, 95% { opacity: 1; transform: translateY(0); }
+                98%, 100% { opacity: 0; transform: translateY(-4.8px); }
+            }
+
+            /* === モーション2: 3D フリップ === */
+            @keyframes yt-plus-yt-flip3d {
+                0%, 47% { opacity: 1; transform: perspective(140px) rotateX(0deg); }
+                50% { opacity: 0; transform: perspective(140px) rotateX(88deg); }
+                96.9% { opacity: 0; transform: perspective(140px) rotateX(-88deg); }
+                100% { opacity: 1; transform: perspective(140px) rotateX(0deg); }
+            }
+
+            @keyframes yt-plus-letter-flip3d {
+                0%, 48.5% { opacity: 0; transform: perspective(140px) rotateX(-88deg); }
+                51.5% { opacity: 1; transform: perspective(140px) rotateX(10deg); }
+                53%, 95% { opacity: 1; transform: perspective(140px) rotateX(0deg); }
+                98%, 100% { opacity: 0; transform: perspective(140px) rotateX(88deg); }
+            }
+
+            /* === モーション3: サイバーグリッチ === */
+            @keyframes yt-plus-yt-glitch {
+                0%, 46.5% { opacity: 1; transform: translate(0, 0); filter: none; }
+                47.4% { opacity: 0.85; transform: translate(-2.6px, 0.6px) skewX(-10deg); filter: drop-shadow(-2px 0 #00f0ff) drop-shadow(2px 0 #ff0055); }
+                48.3% { opacity: 0.25; transform: translate(3px, -0.8px) skewX(12deg); filter: drop-shadow(2px 0 #00f0ff) drop-shadow(-2px 0 #ff0055); }
+                49.2% { opacity: 0.9; transform: translate(-1.8px, 0.4px) skewX(-6deg); filter: drop-shadow(-2px 0 #00f0ff) drop-shadow(2px 0 #ff0055); }
+                50%, 96.5% { opacity: 0; transform: translate(0, 0); filter: none; }
+                97.4% { opacity: 0.7; transform: translate(2.4px, -0.5px) skewX(10deg); filter: drop-shadow(-2px 0 #00f0ff) drop-shadow(2px 0 #ff0055); }
+                98.4% { opacity: 0.35; transform: translate(-2px, 0.5px) skewX(-8deg); filter: drop-shadow(2px 0 #00f0ff) drop-shadow(-2px 0 #ff0055); }
+                99.5%, 100% { opacity: 1; transform: translate(0, 0); filter: none; }
+            }
+
+            @keyframes yt-plus-letter-glitch {
+                0%, 48% { opacity: 0; transform: translate(0, 0); filter: none; }
+                48.9% { opacity: 0.9; transform: translate(2.8px, -0.6px) skewX(12deg); filter: drop-shadow(-2px 0 #00f0ff) drop-shadow(2px 0 #ff0055); }
+                49.8% { opacity: 0.35; transform: translate(-2.4px, 0.7px) skewX(-10deg); filter: drop-shadow(2px 0 #00f0ff) drop-shadow(-2px 0 #ff0055); }
+                50.8% { opacity: 1; transform: translate(1px, -0.2px) skewX(3deg); filter: drop-shadow(-1px 0 #00f0ff) drop-shadow(1px 0 #ff0055); }
+                51.8%, 95% { opacity: 1; transform: translate(0, 0); filter: none; }
+                95.9% { opacity: 0.85; transform: translate(-2.6px, 0.6px) skewX(-11deg); filter: drop-shadow(-2px 0 #00f0ff) drop-shadow(2px 0 #ff0055); }
+                96.9% { opacity: 0.25; transform: translate(2.6px, -0.6px) skewX(10deg); filter: drop-shadow(2px 0 #00f0ff) drop-shadow(-2px 0 #ff0055); }
+                98%, 100% { opacity: 0; transform: translate(0, 0); filter: none; }
+            }
+
+            /* === 共通アニメーション（エネルギーバー・スパークル・国コード・ブースト） === */
+            @keyframes yt-plus-bar-anim {
+                0%, 49% { opacity: 0; transform: scaleX(0); }
+                52.5%, 95% { opacity: 1; transform: scaleX(1); }
+                98%, 100% { opacity: 0; transform: scaleX(0); }
+            }
+
+            @keyframes yt-plus-sparkle-pop {
+                0%, 53% { opacity: 0; transform: scale(0.1) rotate(-45deg); }
+                56.5% { opacity: 1; transform: scale(1.2) rotate(0deg); }
+                62% { opacity: 0.95; transform: scale(0.95) rotate(22deg); }
+                66%, 74% { opacity: 0; transform: scale(0.1) rotate(60deg); }
+                77.5% { opacity: 1; transform: scale(1.2) rotate(0deg); }
+                83% { opacity: 0.95; transform: scale(0.95) rotate(22deg); }
+                88%, 100% { opacity: 0; transform: scale(0.1) rotate(60deg); }
+            }
+
+            @keyframes yt-plus-sparkle-boost {
+                0%, 100% { opacity: 0.35; transform: scale(0.75) rotate(-12deg); }
+                50% { opacity: 1; transform: scale(1.22) rotate(22deg); }
+            }
+
+            @keyframes yt-plus-cc-orig-anim {
+                0%, 47% { opacity: 1; transform: translateY(0); }
+                50%, 96.5% { opacity: 0; transform: translateY(-3px); }
+                99.5%, 100% { opacity: 1; transform: translateY(0); }
+            }
+
+            @keyframes yt-plus-cc-plus-anim {
+                0%, 48.5% { opacity: 0; transform: translateY(3px); }
+                51.5%, 95% { opacity: 1; transform: translateY(0); }
+                98%, 100% { opacity: 0; transform: translateY(-3px); }
+            }
+
+            .yt-plus-yt-wordmark,
+            .yt-plus-letter,
+            .yt-plus-energy-bar,
+            .yt-plus-sparkle-inner {
+                transform-box: fill-box;
+                transform-origin: center;
+            }
+
+            /* デフォルト（glide） */
+            .yt-plus-yt-wordmark {
+                animation: yt-plus-yt-glide 20s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+            }
+
+            .yt-plus-letter {
+                opacity: 0;
+                animation: yt-plus-letter-glide 20s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+            }
+
+            /* 3D フリップ */
+            html[data-yt-plus-motion="flip3d"] .yt-plus-yt-wordmark {
+                animation-name: yt-plus-yt-flip3d;
+            }
+
+            html[data-yt-plus-motion="flip3d"] .yt-plus-letter {
+                animation-name: yt-plus-letter-flip3d;
+            }
+
+            /* サイバーグリッチ */
+            html[data-yt-plus-motion="glitch"] .yt-plus-yt-wordmark {
+                animation-name: yt-plus-yt-glitch;
+                animation-timing-function: steps(1, end);
+            }
+
+            html[data-yt-plus-motion="glitch"] .yt-plus-letter {
+                animation-name: yt-plus-letter-glitch;
+                animation-timing-function: steps(1, end);
+            }
+
+            /* 1文字ずつのスタッガー遅延 */
+            .yt-plus-letter-0 { animation-delay: 0s; }
+            .yt-plus-letter-1 { animation-delay: 0.12s; }
+            .yt-plus-letter-2 { animation-delay: 0.24s; }
+            .yt-plus-letter-3 { animation-delay: 0.36s; }
+
+            .yt-plus-energy-bar {
+                opacity: 0;
+                animation: yt-plus-bar-anim 20s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+            }
+
+            .yt-plus-sparkle-inner {
+                opacity: 0;
+                animation: yt-plus-sparkle-pop 20s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+            }
+
+            .yt-plus-sparkle-idx-0 { animation-delay: 0s; }
+            .yt-plus-sparkle-idx-1 { animation-delay: 0.26s; }
+            .yt-plus-sparkle-idx-2 { animation-delay: 0.45s; }
+
+            /* 国コード（JP ↔ + 連動バッジ） */
+            #country-code.yt-plus-cc-enhanced {
+                position: relative !important;
+                display: inline-flex !important;
+                align-items: center;
+                justify-content: center;
+                min-width: 14px;
+            }
+
+            #country-code.yt-plus-cc-enhanced .yt-plus-cc-orig {
+                display: inline-block;
+                animation: yt-plus-cc-orig-anim 20s ease-in-out infinite;
+            }
+
+            #country-code.yt-plus-cc-enhanced .yt-plus-cc-badge {
+                position: absolute;
+                inset: 0;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                font-weight: 900;
+                font-size: 11px;
+                line-height: 1;
+                background: var(--yt-plus-cc-grad);
+                -webkit-background-clip: text;
+                background-clip: text;
+                color: transparent;
+                opacity: 0;
+                pointer-events: none;
+                animation: yt-plus-cc-plus-anim 20s ease-in-out infinite;
+            }
+
+            /* === 広告切り替え稼働中（BOOST モード） === */
+            html.yt-plus-ad-boost .yt-plus-yt-wordmark {
+                animation: none !important;
+                opacity: 0 !important;
+                transform: none !important;
+            }
+
+            html.yt-plus-ad-boost .yt-plus-letter {
+                animation: none !important;
+                opacity: 1 !important;
+                transform: none !important;
+            }
+
+            html.yt-plus-ad-boost .yt-plus-energy-bar {
+                animation: none !important;
+                opacity: 1 !important;
+                transform: scaleX(1) !important;
+            }
+
+            html.yt-plus-ad-boost .yt-plus-sparkle-inner {
+                animation: yt-plus-sparkle-boost 1.4s ease-in-out infinite !important;
+            }
+
+            html.yt-plus-ad-boost #country-code.yt-plus-cc-enhanced .yt-plus-cc-orig {
+                animation: none !important;
+                opacity: 0 !important;
+            }
+
+            html.yt-plus-ad-boost #country-code.yt-plus-cc-enhanced .yt-plus-cc-badge {
+                animation: none !important;
+                opacity: 1 !important;
+                transform: none !important;
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+                .yt-plus-yt-wordmark,
+                #country-code.yt-plus-cc-enhanced .yt-plus-cc-orig {
+                    animation: none !important;
+                    opacity: 0 !important;
+                }
+                .yt-plus-letter,
+                .yt-plus-energy-bar,
+                .yt-plus-sparkle-inner,
+                #country-code.yt-plus-cc-enhanced .yt-plus-cc-badge {
+                    animation: none !important;
+                    opacity: 1 !important;
+                    transform: none !important;
+                }
+            }
+
+            /* === ロゴ右クリック設定ポップオーバー === */
+            #yt-plus-logo-menu {
+                position: fixed;
+                z-index: 2147483640;
+                min-width: 236px;
+                padding: 12px;
+                border-radius: 14px;
+                background: var(--yt-plus-menu-bg);
+                color: var(--yt-plus-menu-fg);
+                border: 1px solid var(--yt-plus-menu-border);
+                box-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+                backdrop-filter: blur(18px) saturate(160%);
+                -webkit-backdrop-filter: blur(18px) saturate(160%);
+                font-family: "YouTube Noto", Roboto, Arial, sans-serif;
+                font-size: 12px;
+                user-select: none;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                margin-bottom: 10px;
+                font-weight: 700;
+                font-size: 12.5px;
+                letter-spacing: 0.02em;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-hint {
+                font-size: 10px;
+                font-weight: 400;
+                color: var(--yt-plus-menu-muted);
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-label {
+                font-size: 10.5px;
+                font-weight: 600;
+                color: var(--yt-plus-menu-muted);
+                margin: 8px 0 5px;
+                text-transform: uppercase;
+                letter-spacing: 0.06em;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-grid {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 6px;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-row {
+                display: flex;
+                gap: 6px;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-btn {
+                flex: 1;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 5px;
+                padding: 6px 8px;
+                border-radius: 8px;
+                border: 1px solid transparent;
+                background: var(--yt-plus-menu-chip-bg);
+                color: var(--yt-plus-menu-fg);
+                font-size: 11.5px;
+                font-weight: 500;
+                cursor: pointer;
+                transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-btn:hover {
+                transform: translateY(-1px);
+                border-color: var(--yt-plus-menu-border);
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-btn.active {
+                border-color: var(--yt-plus-bloom);
+                box-shadow: 0 0 0 1px var(--yt-plus-bloom) inset;
+                font-weight: 700;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-dot {
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                flex-shrink: 0;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-boost {
+                margin-top: 10px;
+                width: 100%;
+                padding: 7px 10px;
+                border-radius: 8px;
+                border: 1px solid var(--yt-plus-bloom);
+                background: transparent;
+                color: var(--yt-plus-menu-fg);
+                font-size: 11.5px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: background 0.16s ease, transform 0.14s ease;
+            }
+
+            #yt-plus-logo-menu .yt-plus-menu-boost:hover {
+                background: rgba(255, 0, 85, 0.14);
+                transform: translateY(-1px);
             }
         `;
         (document.head || document.documentElement).appendChild(style);
     }
 
     // =========================================================================
-    // YouTube / Plus 交互キネティック・ホログラフィックロゴ
-    //   - ホログラフィック流動グラデ + レーザーグロス + 文字スタッガー登場 + エネルギーバー + 3連スパークル
-    //   - Trusted Types CSP 準拠のため createElementNS のみで SVG を構築
+    // YouTube / Plus キネティック・ロゴ & 設定スタジオ
+    //   - 4色テーマ / 3種モーション(glide/flip3d/glitch) / 国コード連動 / 広告ブースト連動
+    //   - Trusted Types CSP 準拠のため createElement / createElementNS のみで構築
     // =========================================================================
 
     const YT_PLUS_SVG_NS = 'http://www.w3.org/2000/svg';
-    const YT_PLUS_CYCLE_DUR = '6.4s';
+    const YT_PLUS_STORAGE_KEY = 'yt_plus_logo_prefs_v1';
+    const YT_PLUS_THEMES = [
+        { id: 'holo', label: 'ホログラム', swatch: 'linear-gradient(135deg,#ff0033,#ff2a85,#7dd3fc)' },
+        { id: 'gold', label: 'ゴールド', swatch: 'linear-gradient(135deg,#d97706,#fbbf24,#fffbeb)' },
+        { id: 'crimson', label: 'クリムゾン', swatch: 'linear-gradient(135deg,#991b1b,#ff0033,#ff9eb0)' },
+        { id: 'cyber', label: 'サイバー', swatch: 'linear-gradient(135deg,#0284c7,#22d3ee,#818cf8)' },
+    ];
+    const YT_PLUS_MOTIONS = [
+        { id: 'glide', label: 'グライド' },
+        { id: 'flip3d', label: '3Dフリップ' },
+        { id: 'glitch', label: 'グリッチ' },
+    ];
     const YT_PLUS_GLYPHS = [
         {
             // P
@@ -3184,11 +3741,178 @@
         },
     ];
     const YT_PLUS_SPARKLES = [
-        { x: 68.4, y: 4.5, r: 4.5, cls: 'yt-plus-sparkle-1', t0: 0.56, tPeak: 0.62, tHold: 0.72, tEnd: 0.80 },
-        { x: 74.4, y: 9.8, r: 2.4, cls: 'yt-plus-sparkle-2', t0: 0.61, tPeak: 0.67, tHold: 0.75, tEnd: 0.82 },
-        { x: 63.3, y: 1.4, r: 1.9, cls: 'yt-plus-sparkle-3', t0: 0.64, tPeak: 0.70, tHold: 0.77, tEnd: 0.84 },
+        { x: 68.4, y: 4.5, r: 4.5, cls: 'yt-plus-sparkle-1' },
+        { x: 74.4, y: 9.8, r: 2.4, cls: 'yt-plus-sparkle-2' },
+        { x: 63.3, y: 1.4, r: 1.9, cls: 'yt-plus-sparkle-3' },
     ];
     let ytPlusLogoSeq = 0;
+    let ytPlusPrefsLoaded = false;
+    let ytPlusPrefs = { theme: 'holo', motion: 'glide' };
+    let ytPlusBoostPreviewTimer = null;
+    let ytPlusBoostPreviewActive = false;
+    let ytPlusMenuEl = null;
+
+    function loadYouTubePlusPrefs() {
+        if (ytPlusPrefsLoaded) return;
+        ytPlusPrefsLoaded = true;
+        try {
+            const raw = pageWin.localStorage?.getItem(YT_PLUS_STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (YT_PLUS_THEMES.some((t) => t.id === parsed.theme)) {
+                    ytPlusPrefs.theme = parsed.theme;
+                }
+                if (YT_PLUS_MOTIONS.some((m) => m.id === parsed.motion)) {
+                    ytPlusPrefs.motion = parsed.motion;
+                }
+            }
+        } catch (_) {}
+        applyYouTubePlusPrefsToDom();
+    }
+
+    function saveYouTubePlusPrefs() {
+        try {
+            pageWin.localStorage?.setItem(YT_PLUS_STORAGE_KEY, JSON.stringify(ytPlusPrefs));
+        } catch (_) {}
+        applyYouTubePlusPrefsToDom();
+    }
+
+    function applyYouTubePlusPrefsToDom() {
+        const root = document.documentElement;
+        if (!root) return;
+        root.setAttribute('data-yt-plus-theme', ytPlusPrefs.theme);
+        root.setAttribute('data-yt-plus-motion', ytPlusPrefs.motion);
+    }
+
+    function syncYouTubePlusBoostState() {
+        const root = document.documentElement;
+        if (!root) return;
+        const shouldBoost = Boolean(state.isSwitching || ytPlusBoostPreviewActive);
+        if (root.classList.contains('yt-plus-ad-boost') !== shouldBoost) {
+            root.classList.toggle('yt-plus-ad-boost', shouldBoost);
+        }
+    }
+
+    function triggerBoostPreview(durationMs = 3200) {
+        ytPlusBoostPreviewActive = true;
+        syncYouTubePlusBoostState();
+        if (ytPlusBoostPreviewTimer) clearTimeout(ytPlusBoostPreviewTimer);
+        ytPlusBoostPreviewTimer = setTimeout(() => {
+            ytPlusBoostPreviewTimer = null;
+            ytPlusBoostPreviewActive = false;
+            syncYouTubePlusBoostState();
+        }, durationMs);
+    }
+
+    function closeYouTubePlusMenu() {
+        if (ytPlusMenuEl && ytPlusMenuEl.parentNode) {
+            ytPlusMenuEl.parentNode.removeChild(ytPlusMenuEl);
+        }
+        ytPlusMenuEl = null;
+    }
+
+    function openYouTubePlusMenu(anchorRect) {
+        closeYouTubePlusMenu();
+        const menu = document.createElement('div');
+        menu.id = 'yt-plus-logo-menu';
+
+        const head = document.createElement('div');
+        head.className = 'yt-plus-menu-head';
+        const title = document.createElement('span');
+        title.textContent = 'YouTube Plus ロゴ設定';
+        const hint = document.createElement('span');
+        hint.className = 'yt-plus-menu-hint';
+        hint.textContent = 'Shift+右クリックで通常';
+        head.appendChild(title);
+        head.appendChild(hint);
+        menu.appendChild(head);
+
+        const themeLabel = document.createElement('div');
+        themeLabel.className = 'yt-plus-menu-label';
+        themeLabel.textContent = 'カラーテーマ';
+        menu.appendChild(themeLabel);
+
+        const themeGrid = document.createElement('div');
+        themeGrid.className = 'yt-plus-menu-grid';
+        for (const t of YT_PLUS_THEMES) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `yt-plus-menu-btn${ytPlusPrefs.theme === t.id ? ' active' : ''}`;
+            const dot = document.createElement('span');
+            dot.className = 'yt-plus-menu-dot';
+            dot.style.background = t.swatch;
+            const txt = document.createElement('span');
+            txt.textContent = t.label;
+            btn.appendChild(dot);
+            btn.appendChild(txt);
+            btn.addEventListener('click', () => {
+                ytPlusPrefs.theme = t.id;
+                saveYouTubePlusPrefs();
+                openYouTubePlusMenu(anchorRect);
+            });
+            themeGrid.appendChild(btn);
+        }
+        menu.appendChild(themeGrid);
+
+        const motionLabel = document.createElement('div');
+        motionLabel.className = 'yt-plus-menu-label';
+        motionLabel.textContent = '切り替えモーション';
+        menu.appendChild(motionLabel);
+
+        const motionRow = document.createElement('div');
+        motionRow.className = 'yt-plus-menu-row';
+        for (const m of YT_PLUS_MOTIONS) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `yt-plus-menu-btn${ytPlusPrefs.motion === m.id ? ' active' : ''}`;
+            btn.textContent = m.label;
+            btn.addEventListener('click', () => {
+                ytPlusPrefs.motion = m.id;
+                saveYouTubePlusPrefs();
+                openYouTubePlusMenu(anchorRect);
+            });
+            motionRow.appendChild(btn);
+        }
+        menu.appendChild(motionRow);
+
+        const boostBtn = document.createElement('button');
+        boostBtn.type = 'button';
+        boostBtn.className = 'yt-plus-menu-boost';
+        boostBtn.textContent = '⚡ 広告ブースト演出をプレビュー（3秒）';
+        boostBtn.addEventListener('click', () => {
+            triggerBoostPreview(3200);
+            closeYouTubePlusMenu();
+        });
+        menu.appendChild(boostBtn);
+
+        const left = Math.max(8, Math.min(anchorRect.left, (pageWin.innerWidth || 1000) - 252));
+        const top = Math.max(8, anchorRect.bottom + 8);
+        menu.style.left = `${left}px`;
+        menu.style.top = `${top}px`;
+
+        (document.body || document.documentElement).appendChild(menu);
+        ytPlusMenuEl = menu;
+    }
+
+    document.addEventListener(
+        'pointerdown',
+        (e) => {
+            if (ytPlusMenuEl && !ytPlusMenuEl.contains(e.target)) {
+                closeYouTubePlusMenu();
+            }
+        },
+        true
+    );
+
+    document.addEventListener(
+        'keydown',
+        (e) => {
+            if (e.key === 'Escape' && ytPlusMenuEl) {
+                closeYouTubePlusMenu();
+            }
+        },
+        true
+    );
 
     function createPlusSvgEl(tag, attrs) {
         const el = document.createElementNS(YT_PLUS_SVG_NS, tag);
@@ -3205,7 +3929,33 @@
         return `M0 -${R} C${k} -${c} ${c} -${k} ${R} 0 C${c} ${k} ${k} ${c} 0 ${R} C-${k} ${c} -${c} ${k} -${R} 0 C-${c} -${k} -${k} -${c} 0 -${R} Z`;
     }
 
+    function enhanceCountryCode(renderer) {
+        if (!renderer) return;
+        const cc = renderer.querySelector('#country-code');
+        if (!cc || cc.getAttribute('data-yt-plus-cc') === '1') return;
+        const origText = (cc.textContent || '').trim();
+        if (!origText) return;
+
+        cc.setAttribute('data-yt-plus-cc', '1');
+        cc.classList.add('yt-plus-cc-enhanced');
+        cc.textContent = '';
+
+        const origSpan = document.createElement('span');
+        origSpan.className = 'yt-plus-cc-orig';
+        origSpan.textContent = origText;
+
+        const badgeSpan = document.createElement('span');
+        badgeSpan.className = 'yt-plus-cc-badge';
+        badgeSpan.textContent = '+';
+
+        cc.appendChild(origSpan);
+        cc.appendChild(badgeSpan);
+    }
+
     function applyYouTubePlusLogo() {
+        loadYouTubePlusPrefs();
+        syncYouTubePlusBoostState();
+
         const svgs = document.querySelectorAll('ytd-logo #logo-icon svg');
         if (!svgs.length) return;
 
@@ -3214,6 +3964,20 @@
             pageWin.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
         for (const svg of svgs) {
+            const renderer = svg.closest('ytd-topbar-logo-renderer');
+            if (renderer) {
+                enhanceCountryCode(renderer);
+                if (renderer.getAttribute('data-yt-plus-ctx') !== '1') {
+                    renderer.setAttribute('data-yt-plus-ctx', '1');
+                    renderer.addEventListener('contextmenu', (e) => {
+                        if (e.shiftKey) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openYouTubePlusMenu(renderer.getBoundingClientRect());
+                    });
+                }
+            }
+
             if (svg.getAttribute('data-yt-plus-applied') === '1') continue;
 
             const directGroups = svg.querySelectorAll(':scope > g');
@@ -3232,12 +3996,10 @@
             const holoGradId = `yt-plus-holo-${seq}`;
             const glintGradId = `yt-plus-glint-${seq}`;
             const playGlossId = `yt-plus-play-gloss-${seq}`;
-            const neonBloomId = `yt-plus-neon-bloom-${seq}`;
-            const playBloomId = `yt-plus-play-bloom-${seq}`;
 
             const defs = createPlusSvgEl('defs', { 'data-yt-plus-defs': '1' });
 
-            // 1. 連続流動ホログラフィック・クロームグラデーション
+            // 1. 連続流動グラデーション（CSS変数により全4テーマへ即応）
             const holoGrad = createPlusSvgEl('linearGradient', {
                 id: holoGradId,
                 gradientUnits: 'userSpaceOnUse',
@@ -3247,16 +4009,15 @@
                 x2: '74',
                 y2: '20',
             });
-            const holoStops = [
-                { offset: '0%', cls: 'yt-plus-holo-0' },
-                { offset: '20%', cls: 'yt-plus-holo-1' },
-                { offset: '42%', cls: 'yt-plus-holo-2' },
-                { offset: '62%', cls: 'yt-plus-holo-3' },
-                { offset: '82%', cls: 'yt-plus-holo-4' },
-                { offset: '100%', cls: 'yt-plus-holo-0' },
-            ];
-            for (const s of holoStops) {
-                holoGrad.appendChild(createPlusSvgEl('stop', { offset: s.offset, class: s.cls }));
+            for (const [offset, cls] of [
+                ['0%', 'yt-plus-holo-0'],
+                ['20%', 'yt-plus-holo-1'],
+                ['42%', 'yt-plus-holo-2'],
+                ['62%', 'yt-plus-holo-3'],
+                ['82%', 'yt-plus-holo-4'],
+                ['100%', 'yt-plus-holo-0'],
+            ]) {
+                holoGrad.appendChild(createPlusSvgEl('stop', { offset, class: cls }));
             }
             if (!reduceMotion) {
                 holoGrad.appendChild(
@@ -3272,7 +4033,7 @@
             }
             defs.appendChild(holoGrad);
 
-            // 2. カミソリのように鋭い対角ホワイト・ダイヤモンドグリント（2回スイープ）
+            // 2. 対角ホワイト・ダイヤモンドグリント（シマー）
             const glintGrad = createPlusSvgEl('linearGradient', {
                 id: glintGradId,
                 gradientUnits: 'userSpaceOnUse',
@@ -3301,46 +4062,18 @@
                     createPlusSvgEl('animateTransform', {
                         attributeName: 'gradientTransform',
                         type: 'translate',
-                        values: '-48 0; -48 0; 52 0; -48 0; -48 0; 52 0; 52 0',
-                        keyTimes: '0; 0.45; 0.62; 0.621; 0.71; 0.83; 1',
-                        keySplines: '0 0 1 1; 0.25 0.8 0.25 1; 0 0 1 1; 0 0 1 1; 0.25 0.8 0.25 1; 0 0 1 1',
+                        values: '-48 0; -48 0; 52 0; 52 0',
+                        keyTimes: '0; 0.12; 0.55; 1',
+                        keySplines: '0 0 1 1; 0.25 0.8 0.25 1; 0 0 1 1',
                         calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
+                        dur: '2.6s',
                         repeatCount: 'indefinite',
                     })
                 );
             }
             defs.appendChild(glintGrad);
 
-            // 3. マルチレイヤー・ネオンブルームフィルター
-            const neonBloom = createPlusSvgEl('filter', {
-                id: neonBloomId,
-                x: '-35%',
-                y: '-65%',
-                width: '170%',
-                height: '230%',
-            });
-            neonBloom.appendChild(
-                createPlusSvgEl('feDropShadow', {
-                    dx: '0',
-                    dy: '0',
-                    stdDeviation: '1.7',
-                    'flood-color': '#FF0055',
-                    'flood-opacity': '0.72',
-                })
-            );
-            neonBloom.appendChild(
-                createPlusSvgEl('feDropShadow', {
-                    dx: '0',
-                    dy: '0',
-                    stdDeviation: '0.55',
-                    'flood-color': '#FFFFFF',
-                    'flood-opacity': '0.42',
-                })
-            );
-            defs.appendChild(neonBloom);
-
-            // 4. 赤い再生アイコンのレーザーグロス & 同期ネオンブルーム
+            // 3. 再生アイコンのレーザーグロス
             if (playIconGroup && !reduceMotion) {
                 const playGloss = createPlusSvgEl('linearGradient', {
                     id: playGlossId,
@@ -3370,10 +4103,10 @@
                         attributeName: 'gradientTransform',
                         type: 'translate',
                         values: '-34 0; -34 0; 38 0; 38 0',
-                        keyTimes: '0; 0.38; 0.48; 1',
+                        keyTimes: '0; 0.47; 0.52; 1',
                         keySplines: '0 0 1 1; 0.3 0.8 0.2 1; 0 0 1 1',
                         calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
+                        dur: '20s',
                         repeatCount: 'indefinite',
                     })
                 );
@@ -3386,46 +4119,19 @@
                     glossOverlay.setAttribute('data-yt-plus-gloss', '1');
                     playIconGroup.insertBefore(glossOverlay, playPaths[1]);
                 }
-
-                const playBloom = createPlusSvgEl('filter', {
-                    id: playBloomId,
-                    x: '-35%',
-                    y: '-60%',
-                    width: '170%',
-                    height: '220%',
-                });
-                const playShadow = createPlusSvgEl('feDropShadow', {
-                    dx: '0',
-                    dy: '0',
-                    stdDeviation: '2.0',
-                    'flood-color': '#FF0033',
-                    'flood-opacity': '0',
-                });
-                playShadow.appendChild(
-                    createPlusSvgEl('animate', {
-                        attributeName: 'flood-opacity',
-                        values: '0; 0; 0.85; 0.65; 0.85; 0; 0',
-                        keyTimes: '0; 0.38; 0.48; 0.65; 0.78; 0.90; 1',
-                        keySplines: '0 0 1 1; 0.2 0.8 0.2 1; 0.4 0 0.6 1; 0.4 0 0.6 1; 0.4 0 0.2 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-                playBloom.appendChild(playShadow);
-                defs.appendChild(playBloom);
-                playIconGroup.setAttribute('filter', `url(#${playBloomId})`);
             }
 
-            // 5. Plus ワードマーク（1文字ずつスタッガー登場＋ホログラム＋ダイヤモンドグリント）
+            // 5. YouTube 本家ワードマークへ CSS アニメーションクラスを付与
+            ytWordmark.classList.add('yt-plus-yt-wordmark');
+
+            // 5. Plus ワードマーク（1文字ずつスタッガー + 3種モーション切替対応）
             const plusContainer = createPlusSvgEl('g', {
                 class: 'yt-plus-wordmark',
-                filter: `url(#${neonBloomId})`,
             });
 
             YT_PLUS_GLYPHS.forEach((glyph, i) => {
                 const letterGroup = createPlusSvgEl('g', {
-                    opacity: reduceMotion ? '1' : '0',
+                    class: `yt-plus-letter yt-plus-letter-${i}`,
                 });
                 const baseAttrs = { d: glyph.d, fill: `url(#${holoGradId})` };
                 if (glyph.fillRule) baseAttrs['fill-rule'] = glyph.fillRule;
@@ -3435,99 +4141,33 @@
                     const glintAttrs = { d: glyph.d, fill: `url(#${glintGradId})` };
                     if (glyph.fillRule) glintAttrs['fill-rule'] = glyph.fillRule;
                     letterGroup.appendChild(createPlusSvgEl('path', glintAttrs));
-
-                    const tIn0 = (0.39 + i * 0.022).toFixed(3);
-                    const tInPeak = (0.445 + i * 0.022).toFixed(3);
-                    const tInSettle = (0.475 + i * 0.022).toFixed(3);
-                    const tOut0 = (0.83 + i * 0.014).toFixed(3);
-                    const tOutEnd = (0.895 + i * 0.014).toFixed(3);
-
-                    letterGroup.appendChild(
-                        createPlusSvgEl('animate', {
-                            attributeName: 'opacity',
-                            values: '0; 0; 1; 1; 0; 0',
-                            keyTimes: `0; ${tIn0}; ${tInPeak}; ${tOut0}; ${tOutEnd}; 1`,
-                            keySplines: '0 0 1 1; 0.2 0.9 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                            calcMode: 'spline',
-                            dur: YT_PLUS_CYCLE_DUR,
-                            repeatCount: 'indefinite',
-                        })
-                    );
-                    letterGroup.appendChild(
-                        createPlusSvgEl('animateTransform', {
-                            attributeName: 'transform',
-                            type: 'translate',
-                            values: '0 5.5; 0 5.5; 0 -0.8; 0 0; 0 0; 0 -4.5; 0 5.5',
-                            keyTimes: `0; ${tIn0}; ${tInPeak}; ${tInSettle}; ${tOut0}; ${tOutEnd}; 1`,
-                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0.4 0 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                            calcMode: 'spline',
-                            dur: YT_PLUS_CYCLE_DUR,
-                            repeatCount: 'indefinite',
-                        })
-                    );
                 }
-
                 plusContainer.appendChild(letterGroup);
             });
 
-            // 6. 中央から展開するルミナス・エネルギーアンダーライン
-            const energyBar = createPlusSvgEl('rect', {
-                x: reduceMotion ? '31.5' : '48',
-                y: '20.8',
-                width: reduceMotion ? '33' : '0',
-                height: '1.4',
-                rx: '0.7',
-                fill: `url(#${holoGradId})`,
-                opacity: reduceMotion ? '1' : '0',
-            });
-            if (!reduceMotion) {
-                energyBar.appendChild(
-                    createPlusSvgEl('animate', {
-                        attributeName: 'x',
-                        values: '48; 48; 31.5; 31.5; 48; 48',
-                        keyTimes: '0; 0.42; 0.51; 0.83; 0.90; 1',
-                        keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-                energyBar.appendChild(
-                    createPlusSvgEl('animate', {
-                        attributeName: 'width',
-                        values: '0; 0; 33; 33; 0; 0',
-                        keyTimes: '0; 0.42; 0.51; 0.83; 0.90; 1',
-                        keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-                energyBar.appendChild(
-                    createPlusSvgEl('animate', {
-                        attributeName: 'opacity',
-                        values: '0; 0; 1; 1; 0; 0',
-                        keyTimes: '0; 0.42; 0.49; 0.83; 0.90; 1',
-                        keySplines: '0 0 1 1; 0.2 0.8 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-            }
-            plusContainer.appendChild(energyBar);
+            // 7. ルミナス・エネルギーアンダーライン
+            plusContainer.appendChild(
+                createPlusSvgEl('rect', {
+                    class: 'yt-plus-energy-bar',
+                    x: '31.5',
+                    y: '20.8',
+                    width: '33',
+                    height: '1.4',
+                    rx: '0.7',
+                    fill: `url(#${holoGradId})`,
+                })
+            );
 
-            // 7. 3連スパークル・コンステレーション（時間差回転ポップ）
+            // 7. 3連スパークル・コンステレーション
             const sparkleGroup = createPlusSvgEl('g', {
                 class: 'yt-plus-sparkles',
-                filter: `url(#${neonBloomId})`,
             });
-            for (const sp of YT_PLUS_SPARKLES) {
+            YT_PLUS_SPARKLES.forEach((sp, idx) => {
                 const anchor = createPlusSvgEl('g', {
                     transform: `translate(${sp.x}, ${sp.y})`,
                 });
                 const inner = createPlusSvgEl('g', {
-                    opacity: reduceMotion ? '1' : '0',
+                    class: `yt-plus-sparkle-inner yt-plus-sparkle-idx-${idx}`,
                 });
                 inner.appendChild(
                     createPlusSvgEl('path', {
@@ -3535,77 +4175,9 @@
                         class: sp.cls,
                     })
                 );
-                if (!reduceMotion) {
-                    const kt = `0; ${sp.t0}; ${sp.tPeak}; ${sp.tHold}; ${sp.tEnd}; 1`;
-                    inner.appendChild(
-                        createPlusSvgEl('animate', {
-                            attributeName: 'opacity',
-                            values: '0; 0; 1; 0.95; 0; 0',
-                            keyTimes: kt,
-                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                            calcMode: 'spline',
-                            dur: YT_PLUS_CYCLE_DUR,
-                            repeatCount: 'indefinite',
-                        })
-                    );
-                    inner.appendChild(
-                        createPlusSvgEl('animateTransform', {
-                            attributeName: 'transform',
-                            type: 'scale',
-                            values: '0.1; 0.1; 1.25; 0.95; 0.1; 0.1',
-                            keyTimes: kt,
-                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0 0 1 1',
-                            calcMode: 'spline',
-                            dur: YT_PLUS_CYCLE_DUR,
-                            repeatCount: 'indefinite',
-                        })
-                    );
-                    inner.appendChild(
-                        createPlusSvgEl('animateTransform', {
-                            attributeName: 'transform',
-                            type: 'rotate',
-                            additive: 'sum',
-                            values: '-45; -45; 0; 22; 60; 60',
-                            keyTimes: kt,
-                            keySplines: '0 0 1 1; 0.2 0.9 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
-                            calcMode: 'spline',
-                            dur: YT_PLUS_CYCLE_DUR,
-                            repeatCount: 'indefinite',
-                        })
-                    );
-                }
                 anchor.appendChild(inner);
                 sparkleGroup.appendChild(anchor);
-            }
-
-            // 8. YouTube 本家ワードマークの同期グライドフェード
-            if (!reduceMotion) {
-                ytWordmark.appendChild(
-                    createPlusSvgEl('animate', {
-                        attributeName: 'opacity',
-                        values: '1; 1; 0; 0; 1; 1',
-                        keyTimes: '0; 0.35; 0.42; 0.90; 0.97; 1',
-                        keySplines: '0 0 1 1; 0.4 0 0.2 1; 0 0 1 1; 0.16 1 0.3 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-                ytWordmark.appendChild(
-                    createPlusSvgEl('animateTransform', {
-                        attributeName: 'transform',
-                        type: 'translate',
-                        values: '0 0; 0 0; 0 -4.2; 0 4.2; 0 0; 0 0',
-                        keyTimes: '0; 0.35; 0.42; 0.90; 0.97; 1',
-                        keySplines: '0 0 1 1; 0.4 0 0.2 1; 0 0 1 1; 0.16 1 0.3 1; 0 0 1 1',
-                        calcMode: 'spline',
-                        dur: YT_PLUS_CYCLE_DUR,
-                        repeatCount: 'indefinite',
-                    })
-                );
-            } else {
-                ytWordmark.setAttribute('opacity', '0');
-            }
+            });
 
             svg.setAttribute('data-yt-plus-applied', '1');
             svg.appendChild(defs);
@@ -5571,6 +6143,9 @@
             state.isSwitching = false;
             state.activeSwitchVideoId = null;
             state.lastAdEndMs = Date.now();
+            if (state.prewarm && Date.now() - state.prewarm.createdAt > 35000) {
+                state.prewarm = null;
+            }
 
             stopPreviewPlayback();
             clearPassthroughHole(mp || moviePlayer);
@@ -5648,34 +6223,38 @@
                         }, delay);
                     }
                 } else {
-                    if (resumeTime !== null && Math.abs(mv.currentTime - resumeTime) > 0.6) {
-                        applySeekToMain(curMp, mv, resumeTime);
-                    } else if (resumeTime !== null) {
-                        state.lastContentTime = resumeTime;
+                    const liveTargetTime =
+                        resumeTime !== null
+                            ? Math.max(resumeTime, !isLiveSession && !previewFinished ? getPreviewCurrentTime() : 0)
+                            : null;
+                    if (liveTargetTime !== null && !mv.seeking && Math.abs(mv.currentTime - liveTargetTime) > 1.2) {
+                        applySeekToMain(curMp, mv, liveTargetTime);
+                    } else if (liveTargetTime !== null) {
+                        state.lastContentTime = liveTargetTime;
                     }
 
-                    if (shouldSync && resumeTime !== null && mv.readyState === 0) {
+                    if (shouldSync && liveTargetTime !== null && mv.readyState === 0) {
                         mv.addEventListener(
                             'loadedmetadata',
                             () => {
-                                if (!isVideoAdShowing(curMp) && !state.isSwitching) {
-                                    applySeekToMain(curMp, mv, resumeTime);
+                                if (!isVideoAdShowing(curMp) && !state.isSwitching && !mv.seeking) {
+                                    applySeekToMain(curMp, mv, liveTargetTime);
                                 }
                             },
                             { once: true }
                         );
                     }
 
-                    if (resumeTime !== null && resumeTime > 1.5) {
+                    if (liveTargetTime !== null && liveTargetTime > 1.5) {
                         setTimeout(() => {
                             const mp2 = getMoviePlayer();
                             const mv2 = getMainVideo(mp2);
-                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching) {
-                                if (Math.abs(mv2.currentTime - resumeTime) > 2.5 && mv2.currentTime < resumeTime) {
-                                    applySeekToMain(mp2, mv2, resumeTime);
+                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching && !mv2.seeking && mv2.readyState >= 2) {
+                                if (Math.abs(mv2.currentTime - liveTargetTime) > 2.5 && mv2.currentTime < liveTargetTime) {
+                                    applySeekToMain(mp2, mv2, liveTargetTime);
                                 }
                             }
-                        }, 400);
+                        }, 650);
                     }
                 }
 
@@ -5696,7 +6275,7 @@
                         curMp.playVideo?.();
                         mv.play().catch(() => {});
                     }
-                    for (const delay of [450, 1200]) {
+                    for (const delay of [350, 900, 1800, 3000]) {
                         setTimeout(() => {
                             const mp2 = getMoviePlayer();
                             const mv2 = getMainVideo(mp2);

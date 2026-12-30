@@ -2,7 +2,7 @@
 // @name         YouTube Ad to Inline Preview Switcher
 // @name:ja      YouTube 広告中インラインプレビュー切り替えスクリプト
 // @namespace    https://github.com/yt-ad-inline-preview
-// @version      1.9.2
+// @version      2.0.1
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
@@ -119,6 +119,7 @@
         lastFrameCaptureMs: 0,
         lastAdEndMs: 0,
         lastLiveSnapMs: 0,
+        prewarm: null,
     };
 
     let captureCanvas = null;
@@ -322,8 +323,10 @@
                         try {
                             reqHandle?.abort?.();
                         } catch (_) {}
-                        reject(new Error('Media GM_xhr hard timeout'));
-                    }, 7500);
+                        const tErr = new Error('Media GM_xhr hard timeout');
+                        tErr.isTimeout = true;
+                        reject(tErr);
+                    }, 12000);
 
                     reqHandle = gmXhr({
                         method: 'GET',
@@ -333,7 +336,7 @@
                         headers: {
                             'User-Agent': userAgent,
                         },
-                        timeout: 7000,
+                        timeout: 11500,
                         onload(res) {
                             if (settled) return;
                             settled = true;
@@ -356,7 +359,9 @@
                             if (settled) return;
                             settled = true;
                             clearTimeout(hardTimer);
-                            reject(new Error('Media GM_xhr timeout'));
+                            const tErr = new Error('Media GM_xhr timeout');
+                            tErr.isTimeout = true;
+                            reject(tErr);
                         },
                     });
                 });
@@ -378,8 +383,8 @@
         };
 
         return attemptFetch().catch(async (err) => {
-            // 403はANDROID_VR等の連続レンジ制限によるURL失効なので同一URLリトライせず即座にURLリフレッシュへ回す
-            if (err && err.status === 403) {
+            // 403 またはタイムアウト（60秒前後の帯域スロットリング）は同一URLリトライせず即座にURLリフレッシュへ回す
+            if (err && (err.status === 403 || err.isTimeout)) {
                 throw err;
             }
             if (retries > 0) {
@@ -622,6 +627,90 @@
         return null;
     }
 
+    function prewarmVideoStream(videoId) {
+        if (!videoId) return null;
+        const MS = pageWin.MediaSource || window.MediaSource;
+        if (typeof MS !== 'function') return null;
+        const now = Date.now();
+        if (state.prewarm && state.prewarm.videoId === videoId && now - state.prewarm.createdAt < 90000) {
+            return state.prewarm.promise;
+        }
+
+        const mp = getMoviePlayer();
+        const mv = getMainVideo(mp);
+        const likelyPreRoll = parseUrlStartTime() === 0 && (!mv || mv.currentTime < 0.5 || isVideoAdShowing(mp));
+
+        const entry = {
+            videoId,
+            createdAt: now,
+            promise: null,
+        };
+        entry.promise = (async () => {
+            try {
+                const streamBundle = await fetchVrOrAndroidStreams(videoId, null);
+                if (!streamBundle || (state.trackedVideoId && state.trackedVideoId !== videoId)) return null;
+
+                const result = {
+                    videoId,
+                    createdAt: Date.now(),
+                    streamBundle,
+                    vHeaderBuf: null,
+                    aHeaderBuf: null,
+                    vSidx: null,
+                    aSidx: null,
+                    vSeg0Buf: null,
+                    aSeg0Buf: null,
+                    liveMpdXml: null,
+                    liveMpdFetchedAt: 0,
+                };
+
+                if (streamBundle.isLive && streamBundle.dashManifestUrl) {
+                    try {
+                        result.liveMpdXml = await httpGetText(streamBundle.dashManifestUrl, streamBundle.userAgent);
+                        result.liveMpdFetchedAt = Date.now();
+                    } catch (_) {}
+                    return result;
+                }
+
+                if (streamBundle.dashVideo && streamBundle.dashAudio) {
+                    const vf = streamBundle.dashVideo;
+                    const af = streamBundle.dashAudio;
+                    const [vHeaderBuf, aHeaderBuf] = await Promise.all([
+                        httpGetByteRange(vf.url, 0, Number(vf.indexRange.end), streamBundle.userAgent),
+                        httpGetByteRange(af.url, 0, Number(af.indexRange.end), streamBundle.userAgent),
+                    ]);
+                    if (state.trackedVideoId && state.trackedVideoId !== videoId) return null;
+
+                    const vSidx = parseMp4Sidx(vHeaderBuf, Number(vf.indexRange.start), Number(vf.indexRange.end));
+                    const aSidx = parseMp4Sidx(aHeaderBuf, Number(af.indexRange.start), Number(af.indexRange.end));
+                    result.vHeaderBuf = vHeaderBuf;
+                    result.aHeaderBuf = aHeaderBuf;
+                    result.vSidx = vSidx;
+                    result.aSidx = aSidx;
+
+                    // 動画を開いた直後（プリロール広告が発生し得るタイミング）は先頭 1 セグメントも RAM へ先読みし、
+                    // 広告検知と同時にネットワーク待ち 0ms で即再生開始できるようにする
+                    if (likelyPreRoll && vSidx?.segments?.[0] && aSidx?.segments?.[0]) {
+                        const vs0 = vSidx.segments[0];
+                        const as0 = aSidx.segments[0];
+                        const [vSeg0Buf, aSeg0Buf] = await Promise.all([
+                            httpGetByteRange(vf.url, vs0.startByte, vs0.endByte, streamBundle.userAgent).catch(() => null),
+                            httpGetByteRange(af.url, as0.startByte, as0.endByte, streamBundle.userAgent).catch(() => null),
+                        ]);
+                        result.vSeg0Buf = vSeg0Buf;
+                        result.aSeg0Buf = aSeg0Buf;
+                    }
+                }
+                return result;
+            } catch (_) {
+                return null;
+            }
+        })();
+
+        state.prewarm = entry;
+        return entry.promise;
+    }
+
     async function tryStartMseFmp4Engine(videoId, startSeconds, sessionToken) {
         const MS = pageWin.MediaSource || window.MediaSource;
         if (typeof MS !== 'function') {
@@ -629,7 +718,13 @@
             return false;
         }
 
-        const streamBundle = await fetchVrOrAndroidStreams(videoId, sessionToken);
+        let prewarmData = null;
+        if (state.prewarm && state.prewarm.videoId === videoId && Date.now() - state.prewarm.createdAt < 90000) {
+            prewarmData = await state.prewarm.promise.catch(() => null);
+        }
+        if (sessionToken !== state.activeSessionToken) return false;
+
+        const streamBundle = prewarmData?.streamBundle || (await fetchVrOrAndroidStreams(videoId, sessionToken));
         if (sessionToken !== state.activeSessionToken || !streamBundle) {
             return false;
         }
@@ -646,7 +741,8 @@
                 streamBundle.dashManifestUrl,
                 streamBundle.userAgent,
                 state.savedMain.liveOffsetSec || 0,
-                sessionToken
+                sessionToken,
+                prewarmData
             );
             if (liveOk) return 'live_dash';
         }
@@ -659,7 +755,8 @@
                 streamBundle.dashAudio,
                 streamBundle.userAgent,
                 startSeconds,
-                sessionToken
+                sessionToken,
+                prewarmData
             );
             if (mseOk) return 'mse_dash';
         }
@@ -692,7 +789,7 @@
         return false;
     }
 
-    async function fetchVrOrAndroidStreams(videoId, sessionToken) {
+    async function fetchVrOrAndroidStreams(videoId, sessionToken, rotationIndex = 0) {
         const hl = pageWin.ytcfg?.get?.('HL') || 'ja';
         const gl = pageWin.ytcfg?.get?.('GL') || 'JP';
         const apiKey = getInnertubeApiKey();
@@ -700,155 +797,158 @@
             ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
             : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
 
-        const profiles = [
-            {
-                name: 'ANDROID_VR',
-                idHeader: '28',
-                versionHeader: VR_CLIENT_VERSION,
+        const vrProf = {
+            name: 'ANDROID_VR',
+            idHeader: '28',
+            versionHeader: VR_CLIENT_VERSION,
+            userAgent: VR_USER_AGENT,
+            client: {
+                clientName: 'ANDROID_VR',
+                clientVersion: VR_CLIENT_VERSION,
+                deviceMake: 'Oculus',
+                deviceModel: 'Quest 3',
+                androidSdkVersion: 32,
+                osName: 'Android',
+                osVersion: '12L',
                 userAgent: VR_USER_AGENT,
-                client: {
-                    clientName: 'ANDROID_VR',
-                    clientVersion: VR_CLIENT_VERSION,
-                    deviceMake: 'Oculus',
-                    deviceModel: 'Quest 3',
-                    androidSdkVersion: 32,
-                    osName: 'Android',
-                    osVersion: '12L',
-                    userAgent: VR_USER_AGENT,
-                    hl,
-                    gl,
-                },
+                hl,
+                gl,
             },
-            {
-                name: 'ANDROID',
-                idHeader: '3',
-                versionHeader: ANDROID_CLIENT_VERSION,
+        };
+        const androidProf = {
+            name: 'ANDROID',
+            idHeader: '3',
+            versionHeader: ANDROID_CLIENT_VERSION,
+            userAgent: ANDROID_USER_AGENT,
+            client: {
+                clientName: 'ANDROID',
+                clientVersion: ANDROID_CLIENT_VERSION,
+                androidSdkVersion: 34,
+                osName: 'Android',
+                osVersion: '14',
                 userAgent: ANDROID_USER_AGENT,
-                client: {
-                    clientName: 'ANDROID',
-                    clientVersion: ANDROID_CLIENT_VERSION,
-                    androidSdkVersion: 34,
-                    osName: 'Android',
-                    osVersion: '14',
-                    userAgent: ANDROID_USER_AGENT,
-                    hl,
-                    gl,
-                },
+                hl,
+                gl,
             },
+        };
+
+        // 403/1分スロットリング時は (VR匿名 -> VR認証 -> Android認証 -> Android匿名) とローテーションして回避
+        const attempts = [
+            { prof: vrProf, anon: true },
+            { prof: vrProf, anon: false },
+            { prof: androidProf, anon: false },
+            { prof: androidProf, anon: true },
         ];
+        const offset = ((rotationIndex % attempts.length) + attempts.length) % attempts.length;
+        const orderedAttempts = attempts.slice(offset).concat(attempts.slice(0, offset));
 
         const MS = pageWin.MediaSource || window.MediaSource;
 
-        for (const prof of profiles) {
-            for (const anon of [true, false]) {
-                if (sessionToken !== state.activeSessionToken) return null;
-                try {
-                    const data = await httpPostJson(
-                        endpoint,
-                        {
-                            videoId,
-                            contentCheckOk: true,
-                            racyCheckOk: true,
-                            context: { client: prof.client },
-                        },
-                        {
-                            'User-Agent': prof.userAgent,
-                            'X-YouTube-Client-Name': prof.idHeader,
-                            'X-YouTube-Client-Version': prof.versionHeader,
-                            Origin: 'https://www.youtube.com',
-                        },
-                        anon
-                    );
+        for (const { prof, anon } of orderedAttempts) {
+            if (sessionToken !== null && sessionToken !== state.activeSessionToken) return null;
+            if (sessionToken === null && state.trackedVideoId && state.trackedVideoId !== videoId) return null;
+            try {
+                const data = await httpPostJson(
+                    endpoint,
+                    {
+                        videoId,
+                        contentCheckOk: true,
+                        racyCheckOk: true,
+                        context: { client: prof.client },
+                    },
+                    {
+                        'User-Agent': prof.userAgent,
+                        'X-YouTube-Client-Name': prof.idHeader,
+                        'X-YouTube-Client-Version': prof.versionHeader,
+                        Origin: 'https://www.youtube.com',
+                    },
+                    anon
+                );
 
-                    if (data?.playabilityStatus?.playableInEmbed === false) {
-                        state.playableInEmbed = false;
-                    }
-
-                    const isLive = Boolean(data?.videoDetails?.isLive);
-                    if (isLive) {
-                        state.isLiveStream = true;
-                        state.savedMain.wasLive = true;
-                        // ライブ配信を開いた直後のプリロール広告では DOM の .ytp-live が未描画のためライブ先端扱いに補正する
-                        if (state.savedMain.startTime < 2 && state.savedMain.liveOffsetSec === 0) {
-                            state.wasAtLiveEdge = true;
-                            state.savedMain.wasAtLiveEdge = true;
-                        }
-                    }
-
-                    const sd = data?.streamingData;
-                    if (!sd) {
-                        const st = data?.playabilityStatus?.status || 'no-sd';
-                        addDiag(`${prof.name}(${anon ? 'anon' : 'auth'}):${st}`);
-                        if (anon && st !== 'LOGIN_REQUIRED' && st !== 'AGE_VERIFICATION_REQUIRED') {
-                            break;
-                        }
-                        continue;
-                    }
-
-                    if (isLive && (sd.dashManifestUrl || sd.hlsManifestUrl)) {
-                        return {
-                            userAgent: prof.userAgent,
-                            isLive: true,
-                            dashManifestUrl: sd.dashManifestUrl || null,
-                            hlsManifestUrl: sd.hlsManifestUrl || null,
-                            adaptiveFormats: [],
-                            dashVideo: null,
-                            dashAudio: null,
-                            progressiveVideo: null,
-                        };
-                    }
-
-                    const adaptive = (sd.adaptiveFormats || []).filter(
-                        (f) => Boolean(f.url) && f.initRange && f.indexRange
-                    );
-                    // H.264 (avc1) 30fps以下・480p/720p を優先（AV1や60fps大容量チャンクによるGM_xhr転送詰まりを防ぐ）
-                    const mp4Videos = adaptive
-                        .filter(
-                            (f) =>
-                                f.mimeType?.startsWith('video/mp4') &&
-                                (!MS?.isTypeSupported || MS.isTypeSupported(f.mimeType))
-                        )
-                        .sort((a, b) => {
-                            const scoreFmt = (fmt) => {
-                                const h = fmt.height || 0;
-                                const isAvc1 = fmt.mimeType?.includes('avc1') ? 50000 : 0;
-                                const fpsBonus = (fmt.fps || 30) <= 30 ? 10000 : 0;
-                                const resScore =
-                                    h === 480 ? 8000 : h === 720 ? 7500 : h === 360 ? 6000 : h <= 1080 ? 4000 : 500;
-                                return isAvc1 + fpsBonus + resScore;
-                            };
-                            return scoreFmt(b) - scoreFmt(a);
-                        });
-
-                    const mp4Audios = adaptive
-                        .filter(
-                            (f) =>
-                                f.mimeType?.startsWith('audio/mp4') &&
-                                (!MS?.isTypeSupported || MS.isTypeSupported(f.mimeType))
-                        )
-                        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-
-                    const prog = (sd.formats || [])
-                        .filter((f) => Boolean(f.url) && f.mimeType?.startsWith('video/mp4'))
-                        .sort((a, b) => (b.height || 0) - (a.height || 0));
-
-                    if ((mp4Videos.length > 0 && mp4Audios.length > 0) || prog.length > 0) {
-                        return {
-                            userAgent: prof.userAgent,
-                            isLive,
-                            dashManifestUrl: sd.dashManifestUrl || null,
-                            hlsManifestUrl: sd.hlsManifestUrl || null,
-                            adaptiveFormats: adaptive,
-                            dashVideo: mp4Videos[0] || null,
-                            dashAudio: mp4Audios[0] || null,
-                            progressiveVideo: prog[0] || null,
-                        };
-                    }
-                    addDiag(`${prof.name}:no-mp4`);
-                } catch (err) {
-                    addDiag(`${prof.name}-err:${err?.message || 'fail'}`);
-                    break;
+                if (data?.playabilityStatus?.playableInEmbed === false) {
+                    state.playableInEmbed = false;
                 }
+
+                const isLive = Boolean(data?.videoDetails?.isLive);
+                if (isLive) {
+                    state.isLiveStream = true;
+                    state.savedMain.wasLive = true;
+                    // ライブ配信を開いた直後のプリロール広告では DOM の .ytp-live が未描画のためライブ先端扱いに補正する
+                    if (state.savedMain.startTime < 2 && state.savedMain.liveOffsetSec === 0) {
+                        state.wasAtLiveEdge = true;
+                        state.savedMain.wasAtLiveEdge = true;
+                    }
+                }
+
+                const sd = data?.streamingData;
+                if (!sd) {
+                    const st = data?.playabilityStatus?.status || 'no-sd';
+                    addDiag(`${prof.name}(${anon ? 'anon' : 'auth'}):${st}`);
+                    continue;
+                }
+
+                if (isLive && (sd.dashManifestUrl || sd.hlsManifestUrl)) {
+                    return {
+                        userAgent: prof.userAgent,
+                        isLive: true,
+                        dashManifestUrl: sd.dashManifestUrl || null,
+                        hlsManifestUrl: sd.hlsManifestUrl || null,
+                        adaptiveFormats: [],
+                        dashVideo: null,
+                        dashAudio: null,
+                        progressiveVideo: null,
+                    };
+                }
+
+                const adaptive = (sd.adaptiveFormats || []).filter(
+                    (f) => Boolean(f.url) && f.initRange && f.indexRange
+                );
+                // H.264 (avc1) 30fps以下・480p/720p を優先（AV1や60fps大容量チャンクによるGM_xhr転送詰まりを防ぐ）
+                const mp4Videos = adaptive
+                    .filter(
+                        (f) =>
+                            f.mimeType?.startsWith('video/mp4') &&
+                            (!MS?.isTypeSupported || MS.isTypeSupported(f.mimeType))
+                    )
+                    .sort((a, b) => {
+                        const scoreFmt = (fmt) => {
+                            const h = fmt.height || 0;
+                            const isAvc1 = fmt.mimeType?.includes('avc1') ? 50000 : 0;
+                            const fpsBonus = (fmt.fps || 30) <= 30 ? 10000 : 0;
+                            const resScore =
+                                h === 480 ? 8000 : h === 720 ? 7500 : h === 360 ? 6000 : h <= 1080 ? 4000 : 500;
+                            return isAvc1 + fpsBonus + resScore;
+                        };
+                        return scoreFmt(b) - scoreFmt(a);
+                    });
+
+                const mp4Audios = adaptive
+                    .filter(
+                        (f) =>
+                            f.mimeType?.startsWith('audio/mp4') &&
+                            (!MS?.isTypeSupported || MS.isTypeSupported(f.mimeType))
+                    )
+                    .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+
+                const prog = (sd.formats || [])
+                    .filter((f) => Boolean(f.url) && f.mimeType?.startsWith('video/mp4'))
+                    .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+                if ((mp4Videos.length > 0 && mp4Audios.length > 0) || prog.length > 0) {
+                    return {
+                        userAgent: prof.userAgent,
+                        isLive,
+                        dashManifestUrl: sd.dashManifestUrl || null,
+                        hlsManifestUrl: sd.hlsManifestUrl || null,
+                        adaptiveFormats: adaptive,
+                        dashVideo: mp4Videos[0] || null,
+                        dashAudio: mp4Audios[0] || null,
+                        progressiveVideo: prog[0] || null,
+                    };
+                }
+                addDiag(`${prof.name}:no-mp4`);
+            } catch (err) {
+                addDiag(`${prof.name}-err:${err?.message || 'fail'}`);
             }
         }
         return null;
@@ -1031,7 +1131,14 @@
         };
     }
 
-    async function mountLiveDashMseSession(videoId, initialMpdUrl, initialUa, liveOffsetSec, sessionToken) {
+    async function mountLiveDashMseSession(
+        videoId,
+        initialMpdUrl,
+        initialUa,
+        liveOffsetSec,
+        sessionToken,
+        prewarmData = null
+    ) {
         clearStageChildren();
 
         const MS = pageWin.MediaSource || window.MediaSource;
@@ -1082,7 +1189,10 @@
             let currentMpdUrl = initialMpdUrl;
             let currentUa = initialUa;
 
-            const xml0 = await httpGetText(currentMpdUrl, currentUa);
+            const xml0 =
+                prewarmData?.liveMpdXml && Date.now() - (prewarmData.liveMpdFetchedAt || 0) < 8000
+                    ? prewarmData.liveMpdXml
+                    : await httpGetText(currentMpdUrl, currentUa);
             if (closed || sessionToken !== state.activeSessionToken) return false;
 
             let parsed = parseLiveDashMpd(xml0);
@@ -1407,7 +1517,15 @@
         }
     }
 
-    async function mountMseDashSession(videoId, videoFmt, audioFmt, userAgent, startSeconds, sessionToken) {
+    async function mountMseDashSession(
+        videoId,
+        videoFmt,
+        audioFmt,
+        userAgent,
+        startSeconds,
+        sessionToken,
+        prewarmData = null
+    ) {
         clearStageChildren();
 
         const MS = pageWin.MediaSource || window.MediaSource;
@@ -1462,16 +1580,21 @@
             const aIndexStart = Number(audioFmt.indexRange.start);
             const aIndexEnd = Number(audioFmt.indexRange.end);
 
-            // 映像・音声の init + sidx ヘッダ (各約1.8KB) を並列取得
-            const [vHeaderBuf, aHeaderBuf] = await Promise.all([
-                httpGetByteRange(videoFmt.url, 0, vIndexEnd, userAgent),
-                httpGetByteRange(audioFmt.url, 0, aIndexEnd, userAgent),
-            ]);
+            // 映像・音声の init + sidx ヘッダ (事前プリウォーム済みなら 0ms 再利用)
+            const hasPrewarmHeaders = Boolean(
+                prewarmData?.vHeaderBuf && prewarmData?.aHeaderBuf && prewarmData?.vSidx && prewarmData?.aSidx
+            );
+            const [vHeaderBuf, aHeaderBuf] = hasPrewarmHeaders
+                ? [prewarmData.vHeaderBuf, prewarmData.aHeaderBuf]
+                : await Promise.all([
+                      httpGetByteRange(videoFmt.url, 0, vIndexEnd, userAgent),
+                      httpGetByteRange(audioFmt.url, 0, aIndexEnd, userAgent),
+                  ]);
 
             if (closed || sessionToken !== state.activeSessionToken) return false;
 
-            const vSidx = parseMp4Sidx(vHeaderBuf, vIndexStart, vIndexEnd);
-            const aSidx = parseMp4Sidx(aHeaderBuf, aIndexStart, aIndexEnd);
+            const vSidx = hasPrewarmHeaders ? prewarmData.vSidx : parseMp4Sidx(vHeaderBuf, vIndexStart, vIndexEnd);
+            const aSidx = hasPrewarmHeaders ? prewarmData.aSidx : parseMp4Sidx(aHeaderBuf, aIndexStart, aIndexEnd);
             if (!vSidx || !aSidx) {
                 addDiag('sidx-parse-fail');
                 return false;
@@ -1507,14 +1630,16 @@
             let currentAudioUrl = audioFmt.url;
             let currentUa = userAgent;
             let activeRefreshPromise = null;
+            let refreshCount = 0;
 
-            // ANDROID_VR 等は 15秒前後以降の連続レンジ要求で HTTP 403 を返すため、
-            // 403 検知時に同一 itag の新鮮な URL を再取得してシームレスに継続する
+            // ANDROID_VR 等は 15秒〜1分前後以降の連続レンジ要求で HTTP 403 / 帯域制限を返すため、
+            // 毎回クライアント/認証プロファイルをローテーションしながら同一 itag の新鮮な URL を再取得する
             const refreshStreamUrlsOn403 = async () => {
                 if (activeRefreshPromise) return activeRefreshPromise;
                 activeRefreshPromise = (async () => {
-                    log('Refreshing stream URLs after 403 range limit...');
-                    const fresh = await fetchVrOrAndroidStreams(videoId, sessionToken);
+                    refreshCount += 1;
+                    log(`Refreshing stream URLs (attempt #${refreshCount})...`);
+                    const fresh = await fetchVrOrAndroidStreams(videoId, sessionToken, refreshCount);
                     if (!fresh || !fresh.adaptiveFormats) return false;
                     const newVid = fresh.adaptiveFormats.find((f) => f.itag === videoFmt.itag);
                     const newAud = fresh.adaptiveFormats.find((f) => f.itag === audioFmt.itag);
@@ -1539,7 +1664,13 @@
                     const buf = await httpGetByteRange(getUrl(), startByte, endByte, currentUa);
                     return { buf, nextIdx: toIdx + 1 };
                 } catch (err) {
-                    if (err && err.status === 403 && !closed && sessionToken === state.activeSessionToken) {
+                    // 403 失効だけでなく、約1分後の帯域スロットリングによるタイムアウト時にも新鮮な URL へ張り替える
+                    if (
+                        err &&
+                        (err.status === 403 || err.isTimeout) &&
+                        !closed &&
+                        sessionToken === state.activeSessionToken
+                    ) {
                         const refreshed = await refreshStreamUrlsOn403();
                         if (refreshed && !closed && sessionToken === state.activeSessionToken) {
                             const buf = await httpGetByteRange(getUrl(), startByte, endByte, currentUa);
@@ -1550,9 +1681,18 @@
                 }
             };
 
+            // 最速起動: 先頭1セグメントのみ即投入してすぐ再生開始（プリウォーム済みならネットワーク待ち 0ms!）
+            // 残りのバッファは直後の pumpLoop がバックグラウンドで自動先読みする
+            const usePrewarmV0 = vNextIdx === 0 && Boolean(prewarmData?.vSeg0Buf);
+            const usePrewarmA0 = aNextIdx === 0 && Boolean(prewarmData?.aSeg0Buf);
+
             const [vBatch0, aBatch0] = await Promise.all([
-                fetchBatch(true, vSidx.segments, vNextIdx, 4),
-                fetchBatch(false, aSidx.segments, aNextIdx, 3),
+                usePrewarmV0
+                    ? Promise.resolve({ buf: prewarmData.vSeg0Buf, nextIdx: 1 })
+                    : fetchBatch(true, vSidx.segments, vNextIdx, 1),
+                usePrewarmA0
+                    ? Promise.resolve({ buf: prewarmData.aSeg0Buf, nextIdx: 1 })
+                    : fetchBatch(false, aSidx.segments, aNextIdx, 1),
             ]);
 
             if (closed || sessionToken !== state.activeSessionToken) return false;
@@ -1607,11 +1747,25 @@
                 if (jumped) seekEpoch += 1;
             });
 
-            const tryJumpMicroGap = () => {
+            const findNextBufferedRangeAhead = (buffered, cur) => {
+                if (!buffered || buffered.length === 0) return null;
+                for (let i = 0; i < buffered.length; i++) {
+                    const s = buffered.start(i);
+                    const e = buffered.end(i);
+                    if (s > cur + 0.02 && s - cur < 12 && e > s + 0.1) return s + 0.02;
+                }
+                return null;
+            };
+
+            const tryJumpMicroGap = (allowWideGap = false) => {
                 if (closed || state.userPausedPreview || vid.ended) return false;
                 const cur = vid.currentTime;
-                const vJump = findNextMicroGapJumpTarget(videoSb.buffered, cur);
-                const aJump = findNextMicroGapJumpTarget(audioSb.buffered, cur);
+                let vJump = findNextMicroGapJumpTarget(videoSb.buffered, cur);
+                let aJump = findNextMicroGapJumpTarget(audioSb.buffered, cur);
+                if (allowWideGap && vJump === null && aJump === null) {
+                    vJump = findNextBufferedRangeAhead(videoSb.buffered, cur);
+                    aJump = findNextBufferedRangeAhead(audioSb.buffered, cur);
+                }
                 const jumpTo =
                     vJump !== null && aJump !== null
                         ? Math.max(vJump, aJump)
@@ -1653,13 +1807,16 @@
                             vid.play().catch(() => {});
                         }
 
-                        // 再生中にマイクロギャップで currentTime が停滞した場合はギャップを飛び越える
+                        // 再生中にマイクロギャップや URL 失効で currentTime が停滞した場合は自動リカバリ
                         if (!state.userPausedPreview && !vid.paused && !vid.ended) {
                             if (Math.abs(cur - lastProgressTime) < 0.015) {
                                 stalledTicks += 1;
-                                if (stalledTicks >= 2 && tryJumpMicroGap()) {
+                                if (stalledTicks >= 2 && tryJumpMicroGap(stalledTicks >= 4)) {
                                     stalledTicks = 0;
                                     lastProgressTime = vid.currentTime;
+                                } else if (stalledTicks === 6) {
+                                    // バッファ枯渇で 1.3 秒以上停止した場合はプロアクティブに URL を別プロファイルへローテーション更新
+                                    refreshStreamUrlsOn403().catch(() => {});
                                 }
                             } else {
                                 lastProgressTime = cur;
@@ -1680,7 +1837,16 @@
                         const vBufEnd = getContiguousBufferedEnd(videoSb.buffered, cur);
                         const aBufEnd = getContiguousBufferedEnd(audioSb.buffered, cur);
 
-                        // vNextIdx / aNextIdx は単調増加を維持し、先読み残量が閾値以下のときだけ次セグメントを並列取得
+                        // もし現在位置に映像/音声バッファが抜けていれば（ギャップ・シークズレ等）該当セグメントを再取得
+                        if (vBufEnd === null && !videoSb.updating) {
+                            const curVIdx = findSegmentIndexAtTime(vSidx.segments, cur);
+                            if (curVIdx < vNextIdx) vNextIdx = curVIdx;
+                        }
+                        if (aBufEnd === null && !audioSb.updating) {
+                            const curAIdx = findSegmentIndexAtTime(aSidx.segments, cur);
+                            if (curAIdx < aNextIdx) aNextIdx = curAIdx;
+                        }
+
                         const vPlannedEnd =
                             vNextIdx > 0 && vNextIdx <= vSidx.segments.length
                                 ? vSidx.segments[vNextIdx - 1].endSec
@@ -1690,8 +1856,8 @@
                                 ? aSidx.segments[aNextIdx - 1].endSec
                                 : cur;
 
-                        const vEffectiveEnd = vBufEnd !== null ? Math.max(vBufEnd, vPlannedEnd) : vPlannedEnd;
-                        const aEffectiveEnd = aBufEnd !== null ? Math.max(aBufEnd, aPlannedEnd) : aPlannedEnd;
+                        const vEffectiveEnd = vBufEnd !== null ? Math.max(vBufEnd, vPlannedEnd) : cur;
+                        const aEffectiveEnd = aBufEnd !== null ? Math.max(aBufEnd, aPlannedEnd) : cur;
 
                         const needVideo =
                             vNextIdx < vSidx.segments.length &&
@@ -1705,8 +1871,9 @@
                         const tasks = [];
                         if (needVideo) {
                             const targetIdx = vNextIdx;
+                            // 定常再生中は 2 セグメント（約10秒）ずつ軽量に取得し、1分前後の帯域制限でも詰まらせない
                             tasks.push(
-                                fetchBatch(true, vSidx.segments, targetIdx, 4).then(async (batch) => {
+                                fetchBatch(true, vSidx.segments, targetIdx, 2).then(async (batch) => {
                                     if (closed || sessionToken !== state.activeSessionToken || loopEpoch !== seekEpoch) {
                                         return;
                                     }
@@ -1720,7 +1887,7 @@
                         if (needAudio) {
                             const targetIdx = aNextIdx;
                             tasks.push(
-                                fetchBatch(false, aSidx.segments, targetIdx, 3).then(async (batch) => {
+                                fetchBatch(false, aSidx.segments, targetIdx, 2).then(async (batch) => {
                                     if (closed || sessionToken !== state.activeSessionToken || loopEpoch !== seekEpoch) {
                                         return;
                                     }
@@ -1733,7 +1900,17 @@
                         }
 
                         if (tasks.length > 0) {
-                            await Promise.all(tasks);
+                            const results = await Promise.allSettled(tasks);
+                            for (const r of results) {
+                                if (r.status === 'rejected') {
+                                    if (r.reason && r.reason.name === 'QuotaExceededError') {
+                                        const curT = vid.currentTime || 0;
+                                        await removeFromSourceBuffer(videoSb, 0, Math.max(0, curT - 10));
+                                        await removeFromSourceBuffer(audioSb, 0, Math.max(0, curT - 10));
+                                    }
+                                    log('MSE batch warning:', r.reason);
+                                }
+                            }
                         }
 
                         // 動画の本当に末尾付近に到達した時のみ endOfStream を呼ぶ（早期呼び出しによるマイクロギャップ停止を防止）
@@ -4797,6 +4974,15 @@
 
         const isLiveSession = Boolean(state.isLiveStream || state.savedMain.wasLive || state.previewMode === 'live_dash');
         const watchedLiveElapsedSec = Math.max(0, state.accumulatedPlaySec - state.savedMain.startTime);
+        const previewDur = getPreviewDuration();
+        const previewCur = getPreviewCurrentTime();
+        const isPostRollEnded = !isLiveSession && state.previewMode === 'ended';
+        const previewFinished = Boolean(
+            !isLiveSession &&
+            (isPostRollEnded ||
+                state.previewVideoEl?.ended ||
+                (previewDur > 5 && previewCur >= previewDur - 1.0))
+        );
 
         const resumeTime = !shouldSync
             ? null
@@ -4804,9 +4990,11 @@
               ? state.savedMain.wasAtLiveEdge
                   ? null // ライブ先端視聴中だった場合は過去秒へシークせずライブ最新位置に復帰
                   : state.savedMain.startTime + watchedLiveElapsedSec
-              : Math.max(state.savedMain.startTime, getPreviewCurrentTime());
+              : previewFinished && previewDur > 0
+                ? Math.max(0, previewDur - 0.1)
+                : Math.max(state.savedMain.startTime, previewCur);
         const shouldJumpToLiveEdge = Boolean(shouldSync && isLiveSession && state.savedMain.wasAtLiveEdge);
-        const shouldPauseMain = !manualDismiss && state.userPausedPreview;
+        const shouldPauseMain = !manualDismiss && (state.userPausedPreview || previewFinished);
         const saved = Object.assign({}, state.savedMain);
         const myHandoverToken = ++state.handoverToken;
 
@@ -4949,11 +5137,20 @@
                     }
                 }
 
+                if (isPostRollEnded) {
+                    // 後広告（動画本編は既に終了済み）の後は playVideo() を絶対に呼ばない（最初からリプレイ防止）
+                    return;
+                }
+
                 if (shouldPauseMain) {
                     curMp.pauseVideo?.();
                     mv.pause();
                 } else {
-                    if (mv.paused) {
+                    const mainAlreadyEnded =
+                        curMp.classList.contains('ended-mode') ||
+                        mv.ended ||
+                        (!isLiveSession && Number.isFinite(mv.duration) && mv.duration > 5 && mv.currentTime >= mv.duration - 1.0);
+                    if (mv.paused && !mainAlreadyEnded) {
                         curMp.playVideo?.();
                         mv.play().catch(() => {});
                     }
@@ -4961,7 +5158,12 @@
                         setTimeout(() => {
                             const mp2 = getMoviePlayer();
                             const mv2 = getMainVideo(mp2);
-                            if (mp2 && mv2 && !isVideoAdShowing(mp2) && !state.isSwitching && mv2.paused && !mv2.ended) {
+                            if (!mp2 || !mv2 || isVideoAdShowing(mp2) || state.isSwitching) return;
+                            const ended2 =
+                                mp2.classList.contains('ended-mode') ||
+                                mv2.ended ||
+                                (!isLiveSession && Number.isFinite(mv2.duration) && mv2.duration > 5 && mv2.currentTime >= mv2.duration - 1.0);
+                            if (mv2.paused && !ended2) {
                                 mp2.playVideo?.();
                                 mv2.play().catch(() => {});
                             }
@@ -4977,7 +5179,7 @@
         // オーバーレイを消す前に背面（ミュート中）の本体プレイヤーを目標フレーム／ライブ先端へ先行同期し、
         // デコード完了と同時に 1 フレームで切り替える（暗転・スピナー・音声途切れを防止）
         const mvNow = getMainVideo(moviePlayer);
-        if (shouldSync && moviePlayer && mvNow && !isVideoAdShowing(moviePlayer)) {
+        if (shouldSync && !previewFinished && moviePlayer && mvNow && !isVideoAdShowing(moviePlayer)) {
             if (shouldJumpToLiveEdge) {
                 snapMainLiveToEdge(moviePlayer, mvNow);
             } else if (resumeTime !== null) {
@@ -5190,6 +5392,8 @@
             state.isLiveStream = false;
             state.wasAtLiveEdge = false;
             state.manuallyDismissedAdBreak = false;
+            // 動画ページ遷移直後にストリーム情報＋先頭チャンクを裏で先読み開始し、プリロール広告の初動を即再生化
+            prewarmVideoStream(urlVideoId);
         }
 
         const moviePlayer = getMoviePlayer();
@@ -5326,6 +5530,8 @@
     }, CONFIG.POLL_INTERVAL_MS);
 
     if (document.readyState === 'loading') {
+        const bootId = getUrlVideoId();
+        if (bootId) prewarmVideoStream(bootId);
         document.addEventListener('DOMContentLoaded', () => {
             attachPlayerObserver();
             tick();

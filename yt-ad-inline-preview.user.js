@@ -3104,8 +3104,514 @@
                 max-width: 85%;
                 word-break: break-all;
             }
+
+            /* YouTube / Plus 交互キネティック・ホログラフィックロゴ */
+            :root {
+                --yt-plus-c0: #ff0033;
+                --yt-plus-c1: #e11d48;
+                --yt-plus-c2: #9333ea;
+                --yt-plus-c3: #0284c7;
+                --yt-plus-c4: #ff2a85;
+                --yt-plus-sparkle-1: #ff0033;
+                --yt-plus-sparkle-2: #0284c7;
+                --yt-plus-sparkle-3: #9333ea;
+                --yt-plus-hover-shadow: drop-shadow(0 0 6px rgba(255, 0, 51, 0.45));
+            }
+
+            html[dark],
+            [dark] {
+                --yt-plus-c0: #ff0033;
+                --yt-plus-c1: #ff2a85;
+                --yt-plus-c2: #ffffff;
+                --yt-plus-c3: #7dd3fc;
+                --yt-plus-c4: #c084fc;
+                --yt-plus-sparkle-1: #ffffff;
+                --yt-plus-sparkle-2: #7dd3fc;
+                --yt-plus-sparkle-3: #ff2a85;
+                --yt-plus-hover-shadow: drop-shadow(0 0 9px rgba(255, 0, 85, 0.78));
+            }
+
+            .yt-plus-holo-0 { stop-color: var(--yt-plus-c0); }
+            .yt-plus-holo-1 { stop-color: var(--yt-plus-c1); }
+            .yt-plus-holo-2 { stop-color: var(--yt-plus-c2); }
+            .yt-plus-holo-3 { stop-color: var(--yt-plus-c3); }
+            .yt-plus-holo-4 { stop-color: var(--yt-plus-c4); }
+            .yt-plus-sparkle-1 { fill: var(--yt-plus-sparkle-1); }
+            .yt-plus-sparkle-2 { fill: var(--yt-plus-sparkle-2); }
+            .yt-plus-sparkle-3 { fill: var(--yt-plus-sparkle-3); }
+
+            ytd-logo #logo-icon svg[data-yt-plus-applied="1"] {
+                overflow: visible !important;
+            }
+
+            ytd-logo #logo-icon {
+                transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.2, 1), filter 0.28s ease;
+            }
+
+            ytd-logo:hover #logo-icon {
+                transform: scale(1.06);
+                filter: var(--yt-plus-hover-shadow);
+            }
         `;
         (document.head || document.documentElement).appendChild(style);
+    }
+
+    // =========================================================================
+    // YouTube / Plus 交互キネティック・ホログラフィックロゴ
+    //   - ホログラフィック流動グラデ + レーザーグロス + 文字スタッガー登場 + エネルギーバー + 3連スパークル
+    //   - Trusted Types CSP 準拠のため createElementNS のみで SVG を構築
+    // =========================================================================
+
+    const YT_PLUS_SVG_NS = 'http://www.w3.org/2000/svg';
+    const YT_PLUS_CYCLE_DUR = '6.4s';
+    const YT_PLUS_GLYPHS = [
+        {
+            // P
+            d: 'M32.00 18.90V2.10H36.15C39.05 2.10 40.25 3.65 40.25 6.95V7.45C40.25 10.75 39.00 12.25 36.10 12.25H34.60V18.90H32.00ZM34.60 10.30H35.85C37.10 10.30 37.60 9.45 37.60 7.50V6.90C37.60 4.95 37.10 4.05 35.85 4.05H34.60V10.30Z',
+            fillRule: 'evenodd',
+        },
+        {
+            // l
+            d: 'M41.90 18.90V1.44H44.50V18.90H41.90Z',
+        },
+        {
+            // u（YouTube 本家ロゴの u グリフと同一ジオメトリ）
+            d: 'M48.79 19.09C50.25 19.09 51.16 18.48 51.91 17.38H52.02L52.13 18.90H54.12V6.54H51.48V16.47C51.20 16.96 50.55 17.32 49.94 17.32C49.17 17.32 48.93 16.71 48.93 15.69V6.54H46.30V15.81C46.30 17.82 46.88 19.09 48.79 19.09Z',
+        },
+        {
+            // s
+            d: 'M59.60 19.11C62.15 19.11 63.45 17.75 63.45 15.45C63.45 13.45 62.45 12.40 60.55 11.60L59.45 11.15C58.55 10.78 58.25 10.35 58.25 9.48C58.25 8.50 58.68 7.98 59.58 7.98C60.50 7.98 60.85 8.55 60.92 10.12L63.22 9.95C63.18 7.45 62.02 6.30 59.62 6.30C57.05 6.30 55.85 7.65 55.85 9.85C55.85 11.75 56.75 12.75 58.55 13.52L59.65 14.00C60.65 14.42 61.00 14.88 61.00 15.82C61.00 16.85 60.52 17.42 59.58 17.42C58.52 17.42 58.12 16.75 58.08 15.05L55.78 15.22C55.82 17.85 57.05 19.11 59.60 19.11Z',
+        },
+    ];
+    const YT_PLUS_SPARKLES = [
+        { x: 68.4, y: 4.5, r: 4.5, cls: 'yt-plus-sparkle-1', t0: 0.56, tPeak: 0.62, tHold: 0.72, tEnd: 0.80 },
+        { x: 74.4, y: 9.8, r: 2.4, cls: 'yt-plus-sparkle-2', t0: 0.61, tPeak: 0.67, tHold: 0.75, tEnd: 0.82 },
+        { x: 63.3, y: 1.4, r: 1.9, cls: 'yt-plus-sparkle-3', t0: 0.64, tPeak: 0.70, tHold: 0.77, tEnd: 0.84 },
+    ];
+    let ytPlusLogoSeq = 0;
+
+    function createPlusSvgEl(tag, attrs) {
+        const el = document.createElementNS(YT_PLUS_SVG_NS, tag);
+        for (const [k, v] of Object.entries(attrs)) {
+            el.setAttribute(k, v);
+        }
+        return el;
+    }
+
+    function buildSparklePath(r) {
+        const c = (r * 0.24).toFixed(2);
+        const k = (r * 0.08).toFixed(2);
+        const R = r.toFixed(2);
+        return `M0 -${R} C${k} -${c} ${c} -${k} ${R} 0 C${c} ${k} ${k} ${c} 0 ${R} C-${k} ${c} -${c} ${k} -${R} 0 C-${c} -${k} -${k} -${c} 0 -${R} Z`;
+    }
+
+    function applyYouTubePlusLogo() {
+        const svgs = document.querySelectorAll('ytd-logo #logo-icon svg');
+        if (!svgs.length) return;
+
+        const reduceMotion =
+            typeof pageWin.matchMedia === 'function' &&
+            pageWin.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        for (const svg of svgs) {
+            if (svg.getAttribute('data-yt-plus-applied') === '1') continue;
+
+            const directGroups = svg.querySelectorAll(':scope > g');
+            const playIconGroup = directGroups[0];
+            const ytWordmark =
+                svg.querySelector('g[id^="youtube-paths"]') || directGroups[1];
+            const vb = (svg.getAttribute('viewBox') || '').trim();
+            const isStandardWordmark =
+                !!ytWordmark &&
+                (vb === '0 0 93 20' ||
+                    vb === '0 0 90 20' ||
+                    !!svg.querySelector('g[id^="youtube-paths"]'));
+            if (!isStandardWordmark) continue;
+
+            const seq = ++ytPlusLogoSeq;
+            const holoGradId = `yt-plus-holo-${seq}`;
+            const glintGradId = `yt-plus-glint-${seq}`;
+            const playGlossId = `yt-plus-play-gloss-${seq}`;
+            const neonBloomId = `yt-plus-neon-bloom-${seq}`;
+            const playBloomId = `yt-plus-play-bloom-${seq}`;
+
+            const defs = createPlusSvgEl('defs', { 'data-yt-plus-defs': '1' });
+
+            // 1. 連続流動ホログラフィック・クロームグラデーション
+            const holoGrad = createPlusSvgEl('linearGradient', {
+                id: holoGradId,
+                gradientUnits: 'userSpaceOnUse',
+                spreadMethod: 'repeat',
+                x1: '28',
+                y1: '0',
+                x2: '74',
+                y2: '20',
+            });
+            const holoStops = [
+                { offset: '0%', cls: 'yt-plus-holo-0' },
+                { offset: '20%', cls: 'yt-plus-holo-1' },
+                { offset: '42%', cls: 'yt-plus-holo-2' },
+                { offset: '62%', cls: 'yt-plus-holo-3' },
+                { offset: '82%', cls: 'yt-plus-holo-4' },
+                { offset: '100%', cls: 'yt-plus-holo-0' },
+            ];
+            for (const s of holoStops) {
+                holoGrad.appendChild(createPlusSvgEl('stop', { offset: s.offset, class: s.cls }));
+            }
+            if (!reduceMotion) {
+                holoGrad.appendChild(
+                    createPlusSvgEl('animateTransform', {
+                        attributeName: 'gradientTransform',
+                        type: 'translate',
+                        from: '0 0',
+                        to: '46 0',
+                        dur: '2.2s',
+                        repeatCount: 'indefinite',
+                    })
+                );
+            }
+            defs.appendChild(holoGrad);
+
+            // 2. カミソリのように鋭い対角ホワイト・ダイヤモンドグリント（2回スイープ）
+            const glintGrad = createPlusSvgEl('linearGradient', {
+                id: glintGradId,
+                gradientUnits: 'userSpaceOnUse',
+                x1: '36',
+                y1: '0',
+                x2: '56',
+                y2: '20',
+            });
+            for (const [offset, opacity] of [
+                ['0%', '0'],
+                ['36%', '0'],
+                ['50%', '0.98'],
+                ['64%', '0'],
+                ['100%', '0'],
+            ]) {
+                glintGrad.appendChild(
+                    createPlusSvgEl('stop', {
+                        offset,
+                        'stop-color': '#FFFFFF',
+                        'stop-opacity': opacity,
+                    })
+                );
+            }
+            if (!reduceMotion) {
+                glintGrad.appendChild(
+                    createPlusSvgEl('animateTransform', {
+                        attributeName: 'gradientTransform',
+                        type: 'translate',
+                        values: '-48 0; -48 0; 52 0; -48 0; -48 0; 52 0; 52 0',
+                        keyTimes: '0; 0.45; 0.62; 0.621; 0.71; 0.83; 1',
+                        keySplines: '0 0 1 1; 0.25 0.8 0.25 1; 0 0 1 1; 0 0 1 1; 0.25 0.8 0.25 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+            }
+            defs.appendChild(glintGrad);
+
+            // 3. マルチレイヤー・ネオンブルームフィルター
+            const neonBloom = createPlusSvgEl('filter', {
+                id: neonBloomId,
+                x: '-35%',
+                y: '-65%',
+                width: '170%',
+                height: '230%',
+            });
+            neonBloom.appendChild(
+                createPlusSvgEl('feDropShadow', {
+                    dx: '0',
+                    dy: '0',
+                    stdDeviation: '1.7',
+                    'flood-color': '#FF0055',
+                    'flood-opacity': '0.72',
+                })
+            );
+            neonBloom.appendChild(
+                createPlusSvgEl('feDropShadow', {
+                    dx: '0',
+                    dy: '0',
+                    stdDeviation: '0.55',
+                    'flood-color': '#FFFFFF',
+                    'flood-opacity': '0.42',
+                })
+            );
+            defs.appendChild(neonBloom);
+
+            // 4. 赤い再生アイコンのレーザーグロス & 同期ネオンブルーム
+            if (playIconGroup && !reduceMotion) {
+                const playGloss = createPlusSvgEl('linearGradient', {
+                    id: playGlossId,
+                    gradientUnits: 'userSpaceOnUse',
+                    x1: '0',
+                    y1: '0',
+                    x2: '24',
+                    y2: '20',
+                });
+                for (const [offset, opacity] of [
+                    ['0%', '0'],
+                    ['38%', '0'],
+                    ['50%', '0.78'],
+                    ['62%', '0'],
+                    ['100%', '0'],
+                ]) {
+                    playGloss.appendChild(
+                        createPlusSvgEl('stop', {
+                            offset,
+                            'stop-color': '#FFFFFF',
+                            'stop-opacity': opacity,
+                        })
+                    );
+                }
+                playGloss.appendChild(
+                    createPlusSvgEl('animateTransform', {
+                        attributeName: 'gradientTransform',
+                        type: 'translate',
+                        values: '-34 0; -34 0; 38 0; 38 0',
+                        keyTimes: '0; 0.38; 0.48; 1',
+                        keySplines: '0 0 1 1; 0.3 0.8 0.2 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+                defs.appendChild(playGloss);
+
+                const playPaths = playIconGroup.querySelectorAll('path');
+                if (playPaths.length >= 2) {
+                    const glossOverlay = playPaths[0].cloneNode(false);
+                    glossOverlay.setAttribute('fill', `url(#${playGlossId})`);
+                    glossOverlay.setAttribute('data-yt-plus-gloss', '1');
+                    playIconGroup.insertBefore(glossOverlay, playPaths[1]);
+                }
+
+                const playBloom = createPlusSvgEl('filter', {
+                    id: playBloomId,
+                    x: '-35%',
+                    y: '-60%',
+                    width: '170%',
+                    height: '220%',
+                });
+                const playShadow = createPlusSvgEl('feDropShadow', {
+                    dx: '0',
+                    dy: '0',
+                    stdDeviation: '2.0',
+                    'flood-color': '#FF0033',
+                    'flood-opacity': '0',
+                });
+                playShadow.appendChild(
+                    createPlusSvgEl('animate', {
+                        attributeName: 'flood-opacity',
+                        values: '0; 0; 0.85; 0.65; 0.85; 0; 0',
+                        keyTimes: '0; 0.38; 0.48; 0.65; 0.78; 0.90; 1',
+                        keySplines: '0 0 1 1; 0.2 0.8 0.2 1; 0.4 0 0.6 1; 0.4 0 0.6 1; 0.4 0 0.2 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+                playBloom.appendChild(playShadow);
+                defs.appendChild(playBloom);
+                playIconGroup.setAttribute('filter', `url(#${playBloomId})`);
+            }
+
+            // 5. Plus ワードマーク（1文字ずつスタッガー登場＋ホログラム＋ダイヤモンドグリント）
+            const plusContainer = createPlusSvgEl('g', {
+                class: 'yt-plus-wordmark',
+                filter: `url(#${neonBloomId})`,
+            });
+
+            YT_PLUS_GLYPHS.forEach((glyph, i) => {
+                const letterGroup = createPlusSvgEl('g', {
+                    opacity: reduceMotion ? '1' : '0',
+                });
+                const baseAttrs = { d: glyph.d, fill: `url(#${holoGradId})` };
+                if (glyph.fillRule) baseAttrs['fill-rule'] = glyph.fillRule;
+                letterGroup.appendChild(createPlusSvgEl('path', baseAttrs));
+
+                if (!reduceMotion) {
+                    const glintAttrs = { d: glyph.d, fill: `url(#${glintGradId})` };
+                    if (glyph.fillRule) glintAttrs['fill-rule'] = glyph.fillRule;
+                    letterGroup.appendChild(createPlusSvgEl('path', glintAttrs));
+
+                    const tIn0 = (0.39 + i * 0.022).toFixed(3);
+                    const tInPeak = (0.445 + i * 0.022).toFixed(3);
+                    const tInSettle = (0.475 + i * 0.022).toFixed(3);
+                    const tOut0 = (0.83 + i * 0.014).toFixed(3);
+                    const tOutEnd = (0.895 + i * 0.014).toFixed(3);
+
+                    letterGroup.appendChild(
+                        createPlusSvgEl('animate', {
+                            attributeName: 'opacity',
+                            values: '0; 0; 1; 1; 0; 0',
+                            keyTimes: `0; ${tIn0}; ${tInPeak}; ${tOut0}; ${tOutEnd}; 1`,
+                            keySplines: '0 0 1 1; 0.2 0.9 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                            calcMode: 'spline',
+                            dur: YT_PLUS_CYCLE_DUR,
+                            repeatCount: 'indefinite',
+                        })
+                    );
+                    letterGroup.appendChild(
+                        createPlusSvgEl('animateTransform', {
+                            attributeName: 'transform',
+                            type: 'translate',
+                            values: '0 5.5; 0 5.5; 0 -0.8; 0 0; 0 0; 0 -4.5; 0 5.5',
+                            keyTimes: `0; ${tIn0}; ${tInPeak}; ${tInSettle}; ${tOut0}; ${tOutEnd}; 1`,
+                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0.4 0 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                            calcMode: 'spline',
+                            dur: YT_PLUS_CYCLE_DUR,
+                            repeatCount: 'indefinite',
+                        })
+                    );
+                }
+
+                plusContainer.appendChild(letterGroup);
+            });
+
+            // 6. 中央から展開するルミナス・エネルギーアンダーライン
+            const energyBar = createPlusSvgEl('rect', {
+                x: reduceMotion ? '31.5' : '48',
+                y: '20.8',
+                width: reduceMotion ? '33' : '0',
+                height: '1.4',
+                rx: '0.7',
+                fill: `url(#${holoGradId})`,
+                opacity: reduceMotion ? '1' : '0',
+            });
+            if (!reduceMotion) {
+                energyBar.appendChild(
+                    createPlusSvgEl('animate', {
+                        attributeName: 'x',
+                        values: '48; 48; 31.5; 31.5; 48; 48',
+                        keyTimes: '0; 0.42; 0.51; 0.83; 0.90; 1',
+                        keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+                energyBar.appendChild(
+                    createPlusSvgEl('animate', {
+                        attributeName: 'width',
+                        values: '0; 0; 33; 33; 0; 0',
+                        keyTimes: '0; 0.42; 0.51; 0.83; 0.90; 1',
+                        keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+                energyBar.appendChild(
+                    createPlusSvgEl('animate', {
+                        attributeName: 'opacity',
+                        values: '0; 0; 1; 1; 0; 0',
+                        keyTimes: '0; 0.42; 0.49; 0.83; 0.90; 1',
+                        keySplines: '0 0 1 1; 0.2 0.8 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+            }
+            plusContainer.appendChild(energyBar);
+
+            // 7. 3連スパークル・コンステレーション（時間差回転ポップ）
+            const sparkleGroup = createPlusSvgEl('g', {
+                class: 'yt-plus-sparkles',
+                filter: `url(#${neonBloomId})`,
+            });
+            for (const sp of YT_PLUS_SPARKLES) {
+                const anchor = createPlusSvgEl('g', {
+                    transform: `translate(${sp.x}, ${sp.y})`,
+                });
+                const inner = createPlusSvgEl('g', {
+                    opacity: reduceMotion ? '1' : '0',
+                });
+                inner.appendChild(
+                    createPlusSvgEl('path', {
+                        d: buildSparklePath(sp.r),
+                        class: sp.cls,
+                    })
+                );
+                if (!reduceMotion) {
+                    const kt = `0; ${sp.t0}; ${sp.tPeak}; ${sp.tHold}; ${sp.tEnd}; 1`;
+                    inner.appendChild(
+                        createPlusSvgEl('animate', {
+                            attributeName: 'opacity',
+                            values: '0; 0; 1; 0.95; 0; 0',
+                            keyTimes: kt,
+                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                            calcMode: 'spline',
+                            dur: YT_PLUS_CYCLE_DUR,
+                            repeatCount: 'indefinite',
+                        })
+                    );
+                    inner.appendChild(
+                        createPlusSvgEl('animateTransform', {
+                            attributeName: 'transform',
+                            type: 'scale',
+                            values: '0.1; 0.1; 1.25; 0.95; 0.1; 0.1',
+                            keyTimes: kt,
+                            keySplines: '0 0 1 1; 0.16 1 0.3 1; 0.4 0 0.2 1; 0.4 0 0.2 1; 0 0 1 1',
+                            calcMode: 'spline',
+                            dur: YT_PLUS_CYCLE_DUR,
+                            repeatCount: 'indefinite',
+                        })
+                    );
+                    inner.appendChild(
+                        createPlusSvgEl('animateTransform', {
+                            attributeName: 'transform',
+                            type: 'rotate',
+                            additive: 'sum',
+                            values: '-45; -45; 0; 22; 60; 60',
+                            keyTimes: kt,
+                            keySplines: '0 0 1 1; 0.2 0.9 0.2 1; 0 0 1 1; 0.4 0 0.2 1; 0 0 1 1',
+                            calcMode: 'spline',
+                            dur: YT_PLUS_CYCLE_DUR,
+                            repeatCount: 'indefinite',
+                        })
+                    );
+                }
+                anchor.appendChild(inner);
+                sparkleGroup.appendChild(anchor);
+            }
+
+            // 8. YouTube 本家ワードマークの同期グライドフェード
+            if (!reduceMotion) {
+                ytWordmark.appendChild(
+                    createPlusSvgEl('animate', {
+                        attributeName: 'opacity',
+                        values: '1; 1; 0; 0; 1; 1',
+                        keyTimes: '0; 0.35; 0.42; 0.90; 0.97; 1',
+                        keySplines: '0 0 1 1; 0.4 0 0.2 1; 0 0 1 1; 0.16 1 0.3 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+                ytWordmark.appendChild(
+                    createPlusSvgEl('animateTransform', {
+                        attributeName: 'transform',
+                        type: 'translate',
+                        values: '0 0; 0 0; 0 -4.2; 0 4.2; 0 0; 0 0',
+                        keyTimes: '0; 0.35; 0.42; 0.90; 0.97; 1',
+                        keySplines: '0 0 1 1; 0.4 0 0.2 1; 0 0 1 1; 0.16 1 0.3 1; 0 0 1 1',
+                        calcMode: 'spline',
+                        dur: YT_PLUS_CYCLE_DUR,
+                        repeatCount: 'indefinite',
+                    })
+                );
+            } else {
+                ytWordmark.setAttribute('opacity', '0');
+            }
+
+            svg.setAttribute('data-yt-plus-applied', '1');
+            svg.appendChild(defs);
+            svg.appendChild(plusContainer);
+            svg.appendChild(sparkleGroup);
+        }
     }
 
     function resetPlayClock(baseSec) {
@@ -5409,6 +5915,7 @@
 
     function tick() {
         injectStyles();
+        applyYouTubePlusLogo();
 
         const urlVideoId = getUrlVideoId();
         if (!urlVideoId) {

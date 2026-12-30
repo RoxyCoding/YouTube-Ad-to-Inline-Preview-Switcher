@@ -14,9 +14,10 @@ When the ad finishes, the player automatically returns to the original video or 
 
 - **How it differs from uBlock Origin and similar tools:** Unlike uBlock Origin or uBlock Lite, this script does not block ad requests. It keeps the ad playing in the background while switching the foreground player to a preview of the video or stream.
 - **Keeps the ad playing:** Because ad requests are not blocked, false buffering indicators (loading messages) or the “Are you experiencing interruptions?” message associated with ad blocker detection generally do not appear.
-- **Ads covered:** This applies to ads inserted during YouTube video or live stream playback. It does not affect ads shown elsewhere, such as on the home page or in search results.
+- **Ads covered:** Handles ads during YouTube video and live stream playback (via inline preview switching) as well as hiding non-video page ads on the home page, search results, and sidebars.
 - **YouTube Plus custom logo:** Alternates the header logo between `YouTube` and a shimmering `Plus` wordmark every 10 seconds. Right-click the logo to switch color themes (4 presets) and transition styles (Glide / 3D Flip / Glitch).
-- **Auto-disable for YouTube Premium:** On accounts subscribed to YouTube Premium, all features except the classic left sidebar restorer (`bonus/yt-classic-sidebar.user.js`) are automatically disabled.
+- **Classic left sidebar restorer:** Reverts YouTube's newer `fox-layout` left sidebar (curved tree lines, indentation truncation, collapsible arrows) back to the classic flush-left compact layout.
+- **Auto-disable for YouTube Premium:** On accounts subscribed to YouTube Premium, all features except the classic left sidebar restorer are automatically disabled.
 
 ---
 
@@ -51,12 +52,6 @@ Supported browsers: Chrome / Edge / Brave
 5. Reload YouTube (https://www.youtube.com).
 
 The extension is now active.
-
----
-
-### Bonus
-
-- The [`bonus`](./bonus) folder contains scripts and extensions for hiding non-video ads (such as on the home page or search results) and restoring the classic left sidebar layout.
 
 ---
 

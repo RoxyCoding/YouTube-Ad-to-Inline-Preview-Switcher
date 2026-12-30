@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         YouTube Plus
-// @name:ja      YouTube Plus（広告中インラインプレビュー切り替え＋カスタムロゴ）
+// @name:ja      YouTube Plus（広告中プレビュー切替・ページ内広告非表示・カスタムロゴ・旧左サイドバー復元）
 // @namespace    https://github.com/youtube-plus
-// @version      2.0.3
-// @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
+// @version      2.1.0
+// @description  YouTubeの動画・ライブ広告中インラインプレビュー切替、ページ内広告非表示、カスタムロゴ、旧左サイドバー復元を1つにまとめた統合スクリプトです（サイドバー復元以外はYouTube Premium加入時に自動無効）。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
 // @run-at       document-start
@@ -44,6 +44,9 @@
         DIRECT_STREAM_TIMEOUT_MS: 5000,
         CONTROLS_HIDE_MS: 2500,
         MSE_BUFFER_AHEAD_SEC: 26,
+        HIDE_PAGE_ADS: true,
+        CLASSIC_LEFT_SIDEBAR: true,
+        CLASSIC_SIDEBAR_EXPAND_MORE: true,
         DEBUG: true,
     };
 
@@ -202,6 +205,7 @@
         } catch (_) {}
 
         revertYouTubePlusLogoChanges();
+        disablePageAdHider();
 
         const styleEl = document.getElementById('yt-ad-inline-preview-styles');
         if (styleEl && styleEl.parentNode) {
@@ -6795,22 +6799,499 @@
         true
     );
 
+    // =========================================================================
+    // 統合モジュール1: ページ内広告非表示（ホーム・検索・関連動画サイドバー等）
+    //   - #movie_player 内には一切干渉しない
+    //   - YouTube Premium 加入時は自動無効
+    // =========================================================================
+
+    const PAGE_AD_STYLE_ID = 'yt-page-ad-hider-style';
+    const PAGE_AD_HIDE_CSS = `
+        #masthead-ad,
+        ytd-banner-promo-renderer,
+        ytd-banner-promo-renderer-background,
+        ytd-primetime-promo-renderer,
+        ytd-statement-banner-renderer,
+        ytd-video-masthead-ad-v3-renderer,
+        ytd-brand-video-shelf-renderer,
+        ytd-brand-video-singleton-renderer,
+        yt-mealbar-promo-renderer,
+        ytd-ad-slot-renderer,
+        ytd-in-feed-ad-layout-renderer,
+        ytd-display-ad-renderer,
+        ytd-promoted-video-renderer,
+        ytd-compact-promoted-video-renderer,
+        ytd-compact-promoted-item-renderer,
+        ytd-promoted-sparkles-web-renderer,
+        ytd-promoted-sparkles-text-search-renderer,
+        ytd-search-pyv-renderer,
+        ytd-companion-slot-renderer,
+        ytd-action-companion-ad-renderer,
+        ytd-image-companion-ad-renderer,
+        ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+        #player-ads,
+        ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+        ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
+        ytd-rich-item-renderer:has(ytd-display-ad-renderer),
+        ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer),
+        ytd-rich-item-renderer:has(ad-badge-view-model),
+        ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+        ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+        ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+        ytd-rich-section-renderer:has(ytd-banner-promo-renderer),
+        ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child),
+        ytd-reel-video-renderer:has(ytd-ad-slot-renderer),
+        .yt-pah-hidden {
+            display: none !important;
+        }
+    `;
+    const PAGE_AD_MARKERS_SELECTOR = [
+        'ytd-ad-slot-renderer',
+        'ytd-in-feed-ad-layout-renderer',
+        'ytd-display-ad-renderer',
+        'ytd-promoted-video-renderer',
+        'ytd-compact-promoted-video-renderer',
+        'ytd-compact-promoted-item-renderer',
+        'ytd-promoted-sparkles-web-renderer',
+        'ytd-promoted-sparkles-text-search-renderer',
+        'ytd-search-pyv-renderer',
+        'ytd-companion-slot-renderer',
+        'ytd-action-companion-ad-renderer',
+        'ytd-image-companion-ad-renderer',
+        'ytd-banner-promo-renderer',
+        'ytd-statement-banner-renderer',
+        'ytd-brand-video-shelf-renderer',
+        'yt-mealbar-promo-renderer',
+        'ad-badge-view-model',
+        '.badge-style-type-ad',
+        '#masthead-ad',
+        '#player-ads',
+    ].join(',');
+
+    let pageAdObserver = null;
+    let pageAdSweepScheduled = false;
+
+    function injectPageAdCss() {
+        if (!CONFIG.HIDE_PAGE_ADS || state.disabledForPremium) return;
+        if (document.getElementById(PAGE_AD_STYLE_ID)) return;
+        const root = document.head || document.documentElement;
+        if (!root) return;
+        const style = document.createElement('style');
+        style.id = PAGE_AD_STYLE_ID;
+        style.textContent = PAGE_AD_HIDE_CSS;
+        root.appendChild(style);
+    }
+
+    function hidePageAdContainers(root = document) {
+        if (!CONFIG.HIDE_PAGE_ADS || state.disabledForPremium || !root?.querySelectorAll) return;
+        const nodes = root.querySelectorAll(PAGE_AD_MARKERS_SELECTOR);
+        for (const node of nodes) {
+            if (node.closest('#movie_player')) continue;
+            const richItem = node.closest('ytd-rich-item-renderer');
+            if (richItem) {
+                richItem.classList.add('yt-pah-hidden');
+                continue;
+            }
+            const reelItem = node.closest('ytd-reel-video-renderer');
+            if (reelItem) {
+                reelItem.classList.add('yt-pah-hidden');
+                continue;
+            }
+            const promoSection = node.closest('ytd-rich-section-renderer');
+            if (
+                promoSection &&
+                (node.tagName === 'YTD-STATEMENT-BANNER-RENDERER' ||
+                    node.tagName === 'YTD-BRAND-VIDEO-SHELF-RENDERER' ||
+                    node.tagName === 'YTD-BANNER-PROMO-RENDERER')
+            ) {
+                promoSection.classList.add('yt-pah-hidden');
+                continue;
+            }
+            node.classList.add('yt-pah-hidden');
+        }
+    }
+
+    function disablePageAdHider() {
+        const styleEl = document.getElementById(PAGE_AD_STYLE_ID);
+        if (styleEl && styleEl.parentNode) {
+            styleEl.parentNode.removeChild(styleEl);
+        }
+        document.querySelectorAll('.yt-pah-hidden').forEach((node) => {
+            node.classList.remove('yt-pah-hidden');
+        });
+        try {
+            pageAdObserver?.disconnect?.();
+        } catch (_) {}
+        pageAdObserver = null;
+    }
+
+    function schedulePageAdSweep() {
+        if (!CONFIG.HIDE_PAGE_ADS || state.disabledForPremium || pageAdSweepScheduled) return;
+        pageAdSweepScheduled = true;
+        const run = () => {
+            pageAdSweepScheduled = false;
+            if (checkAndHandlePremium()) return;
+            injectPageAdCss();
+            hidePageAdContainers(document);
+        };
+        if (typeof pageWin.requestAnimationFrame === 'function') {
+            pageWin.requestAnimationFrame(run);
+        } else {
+            setTimeout(run, 16);
+        }
+    }
+
+    function initPageAdHider() {
+        if (!CONFIG.HIDE_PAGE_ADS || checkAndHandlePremium()) return;
+        injectPageAdCss();
+        hidePageAdContainers(document);
+        if (!pageAdObserver) {
+            pageAdObserver = new MutationObserver((mutations) => {
+                if (state.disabledForPremium) return;
+                for (const m of mutations) {
+                    if (m.addedNodes && m.addedNodes.length > 0) {
+                        schedulePageAdSweep();
+                        return;
+                    }
+                }
+            });
+            const target = document.documentElement || document.body;
+            if (target) {
+                pageAdObserver.observe(target, { childList: true, subtree: true });
+            }
+        }
+        pageWin.addEventListener('yt-navigate-finish', schedulePageAdSweep);
+        pageWin.addEventListener('yt-page-data-updated', schedulePageAdSweep);
+    }
+
+    // =========================================================================
+    // 統合モジュール2: 旧左サイドバー復元（Fox 新UI解除）
+    //   - 右側の関連動画欄には一切干渉しない
+    //   - YouTube Premium 加入アカウントでも常時有効
+    // =========================================================================
+
+    const CLASSIC_SIDEBAR_STYLE_ID = 'yt-classic-sidebar-style';
+    const CLASSIC_LEFT_SIDEBAR_CSS = `
+        ytd-app {
+            --app-drawer-width: 240px !important;
+        }
+
+        ytd-guide-renderer,
+        ytd-guide-renderer[fox-layout] {
+            --paper-item-min-height: 40px !important;
+            background: var(--yt-spec-base-background) !important;
+        }
+
+        ytd-guide-renderer #sections {
+            padding: 0 !important;
+        }
+
+        ytd-guide-renderer ytd-guide-section-renderer {
+            padding: 12px !important;
+            margin: 0 !important;
+            border: none !important;
+            border-bottom: 1px solid var(--yt-spec-10-percent-layer) !important;
+            background: transparent !important;
+            box-shadow: none !important;
+        }
+
+        ytd-guide-renderer ytd-guide-section-renderer:last-of-type {
+            border-bottom: none !important;
+        }
+
+        ytd-guide-section-renderer > #items {
+            display: flex !important;
+            flex-direction: column !important;
+            gap: 0 !important;
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer {
+            display: block !important;
+            width: 100% !important;
+            margin: 12px 0 0 0 !important;
+            padding: 12px 0 0 0 !important;
+            border: none !important;
+            border-top: 1px solid var(--yt-spec-10-percent-layer) !important;
+            border-radius: 0 !important;
+            background: transparent !important;
+            box-shadow: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer::before,
+        ytd-guide-collapsible-section-entry-renderer::after,
+        ytd-guide-collapsible-section-entry-renderer #header::before,
+        ytd-guide-collapsible-section-entry-renderer #header::after,
+        ytd-guide-collapsible-section-entry-renderer #section-items-wrapper::before,
+        ytd-guide-collapsible-section-entry-renderer #section-items-wrapper::after,
+        ytd-guide-collapsible-section-entry-renderer #section-items::before,
+        ytd-guide-collapsible-section-entry-renderer #section-items::after {
+            content: none !important;
+            display: none !important;
+            border: none !important;
+            background: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer #section-items-wrapper,
+        ytd-guide-collapsible-section-entry-renderer #section-items {
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            border-left: none !important;
+            border-radius: 0 !important;
+            background: transparent !important;
+            width: 100% !important;
+            position: static !important;
+            transition: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer[is-expanded] #section-items-wrapper {
+            display: block !important;
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer[is-expanded] #section-items ytd-guide-entry-renderer {
+            opacity: 1 !important;
+            visibility: visible !important;
+            transition: background-color 0.12s ease !important;
+            animation: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer #header {
+            display: flex !important;
+            align-items: center !important;
+            width: 100% !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer #header-entry {
+            flex: 1 1 auto !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer #header-entry .title {
+            font-weight: 500 !important;
+            font-size: 1.5rem !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer[data-yt-cs-pinned="1"] #expander-collapser-button {
+            display: none !important;
+        }
+
+        ytd-guide-collapsible-section-entry-renderer:not([data-yt-cs-pinned="1"]) #expander-collapser-button {
+            width: 32px !important;
+            height: 32px !important;
+            margin: 0 4px 0 0 !important;
+            padding: 4px !important;
+            flex-shrink: 0 !important;
+        }
+
+        ytd-guide-entry-renderer #brand-rim,
+        ytd-guide-entry-renderer #interaction-layers,
+        ytd-guide-entry-renderer yt-light-touch-feedback-shape {
+            display: none !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer,
+        ytd-guide-collapsible-section-entry-renderer ytd-guide-entry-renderer,
+        ytd-guide-collapsible-entry-renderer ytd-guide-entry-renderer {
+            width: 100% !important;
+            min-height: 40px !important;
+            height: 40px !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            border: none !important;
+            border-radius: 10px !important;
+            transform: none !important;
+            transition: background-color 0.12s ease !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer:hover {
+            background-color: var(--yt-spec-badge-chip-background) !important;
+            transform: none !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer[active] {
+            background-color: var(--yt-spec-badge-chip-background) !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer #endpoint.yt-simple-endpoint {
+            width: 100% !important;
+            min-height: 40px !important;
+            height: 40px !important;
+            padding: 0 12px !important;
+            margin: 0 !important;
+            border-radius: 10px !important;
+            box-sizing: border-box !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer tp-yt-paper-item {
+            min-height: 40px !important;
+            height: 40px !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            width: 100% !important;
+            display: flex !important;
+            align-items: center !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer .guide-icon,
+        ytd-guide-renderer ytd-guide-entry-renderer yt-img-shadow {
+            width: 24px !important;
+            height: 24px !important;
+            margin: 0 24px 0 0 !important;
+            flex-shrink: 0 !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer .title {
+            font-size: 1.4rem !important;
+            line-height: 2rem !important;
+            font-weight: 400 !important;
+            flex: 1 1 auto !important;
+            min-width: 0 !important;
+            overflow: hidden !important;
+            text-overflow: ellipsis !important;
+            white-space: nowrap !important;
+        }
+
+        ytd-guide-renderer ytd-guide-entry-renderer[active] .title {
+            font-weight: 500 !important;
+        }
+
+        ytd-mini-guide-renderer {
+            width: 72px !important;
+            padding: 0 4px !important;
+        }
+
+        ytd-mini-guide-entry-renderer {
+            width: 64px !important;
+            padding: 16px 0 14px !important;
+            border-radius: 10px !important;
+        }
+
+        ytd-mini-guide-entry-renderer .title {
+            font-size: 1rem !important;
+            line-height: 1.4rem !important;
+            margin-top: 6px !important;
+        }
+    `;
+
+    let classicSidebarScheduled = false;
+
+    function injectClassicSidebarCss() {
+        if (!CONFIG.CLASSIC_LEFT_SIDEBAR) return;
+        if (document.getElementById(CLASSIC_SIDEBAR_STYLE_ID)) return;
+        const root = document.head || document.documentElement;
+        if (!root) return;
+        const style = document.createElement('style');
+        style.id = CLASSIC_SIDEBAR_STYLE_ID;
+        style.textContent = CLASSIC_LEFT_SIDEBAR_CSS;
+        root.appendChild(style);
+    }
+
+    function stripFoxLayoutAttributes() {
+        if (!CONFIG.CLASSIC_LEFT_SIDEBAR) return;
+        const guide = document.querySelector('ytd-guide-renderer');
+        if (guide) {
+            if (guide.hasAttribute('fox-layout')) guide.removeAttribute('fox-layout');
+            if (guide.hasAttribute('collapsed-footer')) guide.removeAttribute('collapsed-footer');
+        }
+        const sections = document.querySelectorAll('ytd-guide-collapsible-section-entry-renderer');
+        for (const sec of sections) {
+            if (sec.hasAttribute('brand-style')) sec.removeAttribute('brand-style');
+            if (sec.hasAttribute('hover-grow')) sec.removeAttribute('hover-grow');
+            const isMoreToggle = sec.hasAttribute('has-header-toggle-section');
+            const shouldPinExpanded = !isMoreToggle || CONFIG.CLASSIC_SIDEBAR_EXPAND_MORE;
+            if (shouldPinExpanded) {
+                sec.setAttribute('data-yt-cs-pinned', '1');
+                if (!sec.hasAttribute('is-expanded')) {
+                    sec.setAttribute('is-expanded', '');
+                }
+            }
+        }
+        const entries = document.querySelectorAll('ytd-guide-renderer ytd-guide-entry-renderer');
+        for (const entry of entries) {
+            if (entry.hasAttribute('brand-style')) entry.removeAttribute('brand-style');
+            if (entry.hasAttribute('hover-grow')) entry.removeAttribute('hover-grow');
+            if (entry.hasAttribute('has-trailing-button')) entry.removeAttribute('has-trailing-button');
+            if (entry.hasAttribute('no-hover-background')) entry.removeAttribute('no-hover-background');
+        }
+    }
+
+    function scheduleClassicSidebarSync() {
+        if (!CONFIG.CLASSIC_LEFT_SIDEBAR || classicSidebarScheduled) return;
+        classicSidebarScheduled = true;
+        const run = () => {
+            classicSidebarScheduled = false;
+            injectClassicSidebarCss();
+            stripFoxLayoutAttributes();
+        };
+        if (typeof pageWin.requestAnimationFrame === 'function') {
+            pageWin.requestAnimationFrame(run);
+        } else {
+            setTimeout(run, 16);
+        }
+    }
+
+    function initClassicLeftSidebar() {
+        if (!CONFIG.CLASSIC_LEFT_SIDEBAR) return;
+        injectClassicSidebarCss();
+        stripFoxLayoutAttributes();
+        const sidebarObserver = new MutationObserver(() => {
+            scheduleClassicSidebarSync();
+        });
+        const target = document.documentElement || document.body;
+        if (target) {
+            sidebarObserver.observe(target, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['fox-layout', 'brand-style', 'hover-grow', 'is-expanded'],
+            });
+        }
+        pageWin.addEventListener('yt-navigate-finish', scheduleClassicSidebarSync);
+        pageWin.addEventListener('yt-page-data-updated', scheduleClassicSidebarSync);
+    }
+
+    // =========================================================================
+    // 起動シーケンス
+    // =========================================================================
+
+    injectClassicSidebarCss();
+    if (!checkAndHandlePremium()) {
+        injectPageAdCss();
+    }
+
     mainTickTimer = setInterval(() => {
         if (checkAndHandlePremium()) return;
         attachPlayerObserver();
         tick();
     }, CONFIG.POLL_INTERVAL_MS);
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => {
-            if (checkAndHandlePremium()) return;
-            const bootId = getUrlVideoId();
-            if (bootId) prewarmVideoStream(bootId);
-            attachPlayerObserver();
-            tick();
-        });
-    } else if (!checkAndHandlePremium()) {
+    const startAll = () => {
+        // 旧左サイドバー復元は YouTube Premium 加入時でも常時有効
+        initClassicLeftSidebar();
+        if (checkAndHandlePremium()) return;
+        initPageAdHider();
+        const bootId = getUrlVideoId();
+        if (bootId) prewarmVideoStream(bootId);
         attachPlayerObserver();
         tick();
+    };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startAll, { once: true });
+    } else {
+        startAll();
     }
 })();

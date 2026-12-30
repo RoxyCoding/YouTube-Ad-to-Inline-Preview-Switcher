@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YouTube Plus",
-  "version": "2.1.10",
+  "version": "2.1.11",
   "description": "YouTubeの動画・ライブ広告中インラインプレビュー切替、ページ内広告非表示、カスタムロゴ、旧左サイドバー復元を1つにまとめた拡張機能です（サイドバー復元以外はYouTube Premium加入時に自動無効）。",
   "permissions": [
     "declarativeNetRequest"

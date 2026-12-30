@@ -2,7 +2,7 @@
 // @name         YouTube Plus
 // @name:ja      YouTube Plus（広告中プレビュー切替・ページ内広告非表示・カスタムロゴ・旧左サイドバー復元）
 // @namespace    https://github.com/youtube-plus
-// @version      2.1.10
+// @version      2.1.11
 // @description  YouTubeの動画・ライブ広告中インラインプレビュー切替、ページ内広告非表示、カスタムロゴ、旧左サイドバー復元を1つにまとめた統合スクリプトです（サイドバー復元以外はYouTube Premium加入時に自動無効）。
 // @author       Roxy
 // @match        https://www.youtube.com/*
@@ -26,7 +26,7 @@
     if (pageWin.__YT_AD_INLINE_PREVIEW_ACTIVE__) return;
     pageWin.__YT_AD_INLINE_PREVIEW_ACTIVE__ = true;
 
-    const SCRIPT_VERSION = '2.1.10';
+    const SCRIPT_VERSION = '2.1.11';
     const INLINE_PREVIEW_PLAYER_PARAMS = 'YAHIAQE=';
     const VR_CLIENT_VERSION = '1.65.10';
     const VR_USER_AGENT =
@@ -2538,6 +2538,17 @@
         return liveMatch ? liveMatch[1] : null;
     }
 
+    // ホーム等へ移動してもミニプレイヤーで再生が続くため、その動画も対象にする
+    function isMiniplayerActive() {
+        return Boolean(getMoviePlayer()?.classList.contains('ytp-player-minimized'));
+    }
+
+    function getCurrentVideoId() {
+        const urlId = getUrlVideoId();
+        if (urlId) return urlId;
+        return isMiniplayerActive() ? getMoviePlayer().getVideoData?.()?.video_id || null : null;
+    }
+
     function parseUrlStartTime() {
         const params = new URLSearchParams(pageWin.location.search);
         const raw = params.get('t') || params.get('start');
@@ -2801,6 +2812,35 @@
             #yt-ad-inline-preview-overlay.controls-hidden:not(.has-urgent-action) .yt-ad-ip-top-actions {
                 opacity: 0;
                 pointer-events: none;
+            }
+
+            .yt-ad-ip-mini-btn {
+                display: none;
+            }
+
+            #yt-ad-inline-preview-overlay.mini-mode .yt-ad-ip-mini-btn {
+                display: inline-flex;
+                width: 32px;
+                height: 32px;
+                background: rgba(15, 15, 15, 0.56);
+            }
+
+            #yt-ad-inline-preview-overlay.mini-mode .yt-ad-ip-top-actions {
+                padding: 6px 6px 0 0;
+                gap: 4px;
+            }
+
+            #yt-ad-inline-preview-overlay.mini-mode .yt-ad-ip-badge {
+                font-size: 12px;
+                padding: 4px 8px;
+            }
+
+            #yt-ad-inline-preview-overlay.mini-mode .yt-ad-ip-top-left {
+                overflow: hidden;
+            }
+
+            #yt-ad-inline-preview-overlay.mini-mode .yt-ad-ip-ctrl-right {
+                display: none;
             }
 
             .yt-ad-ip-pill-btn {
@@ -4475,6 +4515,8 @@
             'M21.20 3.01L21 3H3L2.79 3.01C2.30 3.06 1.84 3.29 1.51 3.65C1.18 4.02 .99 4.50 1 5V19L1.01 19.20C1.05 19.66 1.26 20.08 1.58 20.41C1.91 20.73 2.33 20.94 2.79 20.99L3 21H21L21.20 20.98C21.66 20.94 22.08 20.73 22.41 20.41C22.73 20.08 22.94 19.66 22.99 19.20L23 19V5C23.00 4.50 22.81 4.02 22.48 3.65C22.15 3.29 21.69 3.06 21.20 3.01ZM3 15V5H21V15H3ZM7.87 6.72L7.79 6.79L4.58 10L7.79 13.20C7.88 13.30 7.99 13.37 8.11 13.43C8.23 13.48 8.37 13.51 8.50 13.51C8.63 13.51 8.76 13.48 8.89 13.43C9.01 13.38 9.12 13.31 9.21 13.21C9.31 13.12 9.38 13.01 9.43 12.89C9.48 12.76 9.51 12.63 9.51 12.50C9.51 12.37 9.48 12.23 9.43 12.11C9.37 11.99 9.30 11.88 9.20 11.79L7.41 10L9.20 8.20L9.27 8.13C9.42 7.93 9.50 7.69 9.48 7.45C9.47 7.20 9.36 6.97 9.19 6.80C9.02 6.63 8.79 6.52 8.54 6.51C8.30 6.49 8.06 6.57 7.87 6.72ZM14.79 6.79C14.60 6.98 14.50 7.23 14.50 7.5C14.50 7.76 14.60 8.01 14.79 8.20L16.58 10L14.79 11.79L14.72 11.86C14.57 12.06 14.49 12.30 14.50 12.54C14.51 12.79 14.62 13.02 14.79 13.20C14.97 13.37 15.20 13.48 15.45 13.49C15.69 13.50 15.93 13.42 16.13 13.27L16.20 13.20L19.41 10L16.20 6.79C16.01 6.60 15.76 6.50 15.5 6.50C15.23 6.50 14.98 6.60 14.79 6.79ZM3 19V17H21V19H3Z',
         FULLSCREEN:
             'M10 3H3V10C3 10.26 3.10 10.51 3.29 10.70C3.48 10.89 3.73 11 4 11C4.26 11 4.51 10.89 4.70 10.70C4.89 10.51 5 10.26 5 10V6.41L9.29 10.70L9.36 10.77C9.56 10.92 9.80 11.00 10.04 10.99C10.29 10.98 10.52 10.87 10.70 10.70C10.87 10.52 10.98 10.29 10.99 10.04C11.00 9.80 10.92 9.56 10.77 9.36L10.70 9.29L6.41 5H10C10.26 5 10.51 4.89 10.70 4.70C10.89 4.51 11 4.26 11 4C11 3.73 10.89 3.48 10.70 3.29C10.51 3.10 10.26 3 10 3ZM20 13C19.73 13 19.48 13.10 19.29 13.29C19.10 13.48 19 13.73 19 14V17.58L14.70 13.29L14.63 13.22C14.43 13.07 14.19 12.99 13.95 13.00C13.70 13.01 13.47 13.12 13.29 13.29C13.12 13.47 13.01 13.70 13.00 13.95C12.99 14.19 13.07 14.43 13.22 14.63L13.29 14.70L17.58 19H14C13.73 19 13.48 19.10 13.29 19.29C13.10 19.48 13 19.73 13 20C13 20.26 13.10 20.51 13.29 20.70C13.48 20.89 13.73 21 14 21H21V14C21 13.73 20.89 13.48 20.70 13.29C20.51 13.10 20.26 13 20 13Z',
+        MINI_EXPAND: 'M14 3h7v7h-2V6.4l-9.3 9.3-1.4-1.4L17.6 5H14V3ZM5 5h5v2H5v12h12v-5h2v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z',
+        MINI_CLOSE: 'M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4Z',
         EXIT_FULLSCREEN:
             'M4 11H11V4C11 3.45 10.55 3 10 3C9.45 3 9 3.45 9 4V7.59L4.71 3.29C4.32 2.9 3.68 2.9 3.29 3.29C2.9 3.68 2.9 4.32 3.29 4.71L7.59 9H4C3.45 9 3 9.45 3 10C3 10.55 3.45 11 4 11ZM20 13H13V20C13 20.55 13.45 21 14 21C14.55 21 15 20.55 15 20V16.41L19.29 20.71C19.68 21.1 20.32 21.1 20.71 20.71C21.1 20.32 21.1 19.68 20.71 19.29L16.41 15H20C20.55 15 21 14.55 21 14C21 13.45 20.55 13 20 13Z',
     };
@@ -4721,7 +4763,34 @@
                 },
             });
 
-            const topActions = el('div', { className: 'yt-ad-ip-top-actions' }, [skipBtn]);
+            // ミニプレイヤー本来のボタンはオーバーレイの下に隠れるため、同じ操作のボタンを用意する
+            const miniButton = (label, iconPath, nativeSelector) =>
+                el(
+                    'button',
+                    {
+                        className: 'yt-ad-ip-icon-btn yt-ad-ip-mini-btn',
+                        type: 'button',
+                        'aria-label': label,
+                        title: label,
+                        onClick: (e) => {
+                            e.stopPropagation();
+                            getMoviePlayer()?.querySelector(nativeSelector)?.click();
+                        },
+                    },
+                    [createIconSvg('0 0 24 24', [iconPath])]
+                );
+            const miniExpandBtn = miniButton(
+                tr('元のサイズに戻す（i）', 'Expand (i)'),
+                YT_SVG_PATHS.MINI_EXPAND,
+                '.ytp-miniplayer-expand-watch-page-button'
+            );
+            const miniCloseBtn = miniButton(
+                tr('閉じる', 'Close'),
+                YT_SVG_PATHS.MINI_CLOSE,
+                '.ytp-miniplayer-close-button'
+            );
+
+            const topActions = el('div', { className: 'yt-ad-ip-top-actions' }, [skipBtn, miniExpandBtn, miniCloseBtn]);
             const topbar = el('div', { id: 'yt-ad-ip-topbar' }, [topLeft, topActions]);
 
             const bezelPath = createSvgNode('path', { d: YT_SVG_PATHS.PLAY, fill: '#fff' });
@@ -5238,6 +5307,7 @@
         }
 
         // YouTube 2026 Delhi Big Mode 判定（全画面または幅1150px以上）
+        ui.overlay.classList.toggle('mini-mode', isMiniplayerActive());
         const isBig = Boolean(document.fullscreenElement) || (moviePlayer.clientWidth || 0) >= 1150;
         if (isBig) ui.overlay.classList.add('big-mode');
         else ui.overlay.classList.remove('big-mode');
@@ -5632,8 +5702,17 @@
             let lastTime = -1;
             let lastMoveAt = Date.now();
             let failure = '';
+            const hideIfAd = () => {
+                if (failure || !isVideoAdShowing(next.api)) return;
+                failure = 'own-ad';
+                if (alive()) discardOfficialPlayer(next, videoId);
+            };
+            const adObserver = new MutationObserver(hideIfAd);
+            adObserver.observe(next.api, { attributes: true, attributeFilter: ['class'] });
+            hideIfAd();
             while (alive() && !failure) {
                 await sleep(250);
+                if (failure) break;
                 const cur = getPreviewCurrentTime();
                 if (cur !== lastTime || state.userPausedPreview || next.vid.ended) {
                     lastTime = cur;
@@ -5642,6 +5721,7 @@
                 if (next.host.querySelector('.ytp-error')) failure = 'error-after-start';
                 else if (Date.now() - lastMoveAt > 12000) failure = 'stalled';
             }
+            adObserver.disconnect();
             if (!alive()) return;
             addDiag(`official:${failure}`);
             showGateNotice();
@@ -5675,6 +5755,16 @@
             addDiag(`stalled:${state.previewMode}@${formatTime(vid.currentTime)} rs=${vid.readyState}`);
             runOfficialPlayerHandover(videoId, vid, getPreviewCurrentTime(), state.activeSessionToken);
         }
+    }
+
+    // 公式プレイヤー自身が広告を始めたら、見える前に隠して破棄する（位置は previewLastTime に残る）
+    function discardOfficialPlayer(next, videoId) {
+        next.host.classList.add('yt-ad-ip-standby');
+        next.dispose();
+        state.inlineApiPlayer = null;
+        state.previewVideoEl = null;
+        showPosterFrameForEntry(videoId);
+        showGateNotice();
     }
 
     function adoptOfficialPlayer(next) {
@@ -5980,7 +6070,9 @@
 
     function getPreviewCurrentTime() {
         if (isDirectVideoPreviewMode()) {
-            const vidTime = state.previewVideoEl?.currentTime;
+            // 公式プレイヤーが広告を流している間の currentTime は本編の位置ではない
+            if (!state.previewVideoEl || isVideoAdShowing(state.inlineApiPlayer)) return state.previewLastTime;
+            const vidTime = state.previewVideoEl.currentTime;
             // プレイヤーがエラーで初期化されると currentTime が 0 に戻るため、直前の位置を使う
             if (state.previewVideoEl?.readyState === 0) return state.previewLastTime;
             if (vidTime > 0) state.previewLastTime = vidTime;
@@ -6180,7 +6272,7 @@
         const vData = moviePlayer.getVideoData?.();
         if (typeof vData?.isLive === 'boolean') {
             isLive = vData.isLive;
-        } else if (pageWin.ytInitialPlayerResponse?.videoDetails?.videoId === getUrlVideoId()) {
+        } else if (pageWin.ytInitialPlayerResponse?.videoDetails?.videoId === getCurrentVideoId()) {
             if (typeof pageWin.ytInitialPlayerResponse.videoDetails.isLive === 'boolean') {
                 isLive = pageWin.ytInitialPlayerResponse.videoDetails.isLive;
             }
@@ -6514,7 +6606,7 @@
         if (state.adEndTimer || state.isHandingOver) return;
         const mpNow = getMoviePlayer();
         const mvNow = getMainVideo(mpNow);
-        const expectedId = getUrlVideoId();
+        const expectedId = getCurrentVideoId();
         const loadedId = mpNow?.getVideoData?.()?.video_id;
         // 本編動画へすでに切り替わって再生中ならデバウンス待ち 0ms で即シームレス復帰へ入る
         if (
@@ -6631,7 +6723,7 @@
             state.previewMode !== 'ended' &&
             state.previewMode !== 'restricted' &&
             state.previewMode !== 'none' &&
-            state.activeSwitchVideoId === getUrlVideoId();
+            state.activeSwitchVideoId === getCurrentVideoId();
 
         const isLiveSession = Boolean(state.isLiveStream || state.savedMain.wasLive || state.previewMode === 'live_dash');
         const watchedLiveElapsedSec = Math.max(0, state.accumulatedPlaySec - state.savedMain.startTime);
@@ -6676,7 +6768,10 @@
             state.isHandingOver = false;
 
             const mp = getMoviePlayer();
-            if (!manualDismiss && isVideoAdShowing(mp)) {
+            // 別の動画へ移動した・閉じた場合は、広告中でも前の動画のプレビューを必ず終わらせる
+            const currentId = getCurrentVideoId();
+            const leftVideo = state.activeSwitchVideoId !== currentId;
+            if (!manualDismiss && !leftVideo && isVideoAdShowing(mp)) {
                 // ハンドオーバー中に次の広告が割り込んだ場合はオーバーレイを維持してチラつきを防止
                 return;
             }
@@ -6711,10 +6806,10 @@
                 const mv = getMainVideo(curMp);
                 if (!curMp || !mv) return;
                 const stillInAd = isVideoAdShowing(curMp);
-                if (stillInAd && !manualDismiss) return;
+                if (stillInAd && !manualDismiss && !leftVideo) return;
 
                 const loadedVidId = curMp.getVideoData?.()?.video_id;
-                const expectedVidId = getUrlVideoId();
+                const expectedVidId = getCurrentVideoId();
                 if (!stillInAd && shouldSync && loadedVidId && expectedVidId && loadedVidId !== expectedVidId && attempt < 15) {
                     setTimeout(() => restoreMainPlayer(attempt + 1), 80);
                     return;
@@ -6748,6 +6843,9 @@
                 try {
                     mv.playbackRate = stillInAd ? 1 : (saved.playbackRate || 1);
                 } catch (_) {}
+
+                // 閉じられたプレイヤーを勝手に再生し直さない
+                if (!currentId) return;
 
                 if (stillInAd) {
                     if (mv.paused && !mv.ended) {
@@ -7048,7 +7146,7 @@
         injectStyles();
         applyYouTubePlusLogo();
 
-        const urlVideoId = getUrlVideoId();
+        const urlVideoId = getCurrentVideoId();
         if (!urlVideoId) {
             if (state.isSwitching) exitAdPreviewMode(false);
             state.trackedVideoId = null;
@@ -7772,7 +7870,7 @@
     }, CONFIG.POLL_INTERVAL_MS);
 
     // 直接開いた動画のプリロール広告に間に合うよう、DOM 構築を待たずに先読みを始める
-    const earlyId = getUrlVideoId();
+    const earlyId = getCurrentVideoId();
     if (earlyId) prewarmVideoStream(earlyId);
 
     const startAll = () => {
@@ -7780,7 +7878,7 @@
         initClassicLeftSidebar();
         if (checkAndHandlePremium()) return;
         initPageAdHider();
-        const bootId = getUrlVideoId();
+        const bootId = getCurrentVideoId();
         if (bootId) prewarmVideoStream(bootId);
         attachPlayerObserver();
         tick();

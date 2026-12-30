@@ -12,9 +12,9 @@ When the ad finishes, the player automatically returns to the original video or 
 
 ## Features
 
-- **A different approach from ad blockers:** Instead of blocking ad requests like uBlock Lite or uBlock Origin, this script lets the ad play in the background while switching the foreground player to a preview of the video or stream.
-- **Helps avoid ad blocker detection:** Because the ad itself is not blocked, this behaves differently from uBlock Lite and uBlock Origin. False buffering indicators (loading messages) caused by ad blocker detection generally do not occur.
-- **Ads covered:** This applies only to ads inserted during YouTube video or live stream playback. It does not affect ads shown elsewhere, such as on the home page or in search results.
+- **How it differs from uBlock Origin and similar tools:** Unlike uBlock Origin or uBlock Lite, this script does not block ad requests. It keeps the ad playing in the background while switching the foreground player to a preview of the video or stream.
+- **Keeps the ad playing:** Because ad requests are not blocked, false buffering indicators (loading messages) or the “Are you experiencing interruptions?” message associated with ad blocker detection generally do not appear.
+- **Ads covered:** This applies to ads inserted during YouTube video or live stream playback. It does not affect ads shown elsewhere, such as on the home page or in search results.
 
 ---
 

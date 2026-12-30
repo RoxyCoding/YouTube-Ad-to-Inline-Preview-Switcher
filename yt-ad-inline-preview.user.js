@@ -4,7 +4,7 @@
 // @namespace    https://github.com/yt-ad-inline-preview
 // @version      2.0.3
 // @description  YouTubeの動画・ライブ配信で広告が流れ始めたらインラインプレビュー再生に自動で切り替え、広告終了後に元のプレイヤーへシームレスに戻します。
-// @author       RoxyCoding
+// @author       Roxy
 // @match        https://www.youtube.com/*
 // @run-at       document-start
 // @inject-into  page

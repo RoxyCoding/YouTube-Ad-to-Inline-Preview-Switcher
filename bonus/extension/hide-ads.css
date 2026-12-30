@@ -1,0 +1,44 @@
+/* YouTube Page Ad Hider — ホーム画面・検索結果・サイドバー等の非動画広告を非表示（動画プレイヤー内は対象外） */
+
+/* ホーム画面・マストヘッド広告・プロモバナー */
+#masthead-ad,
+ytd-banner-promo-renderer,
+ytd-banner-promo-renderer-background,
+ytd-primetime-promo-renderer,
+ytd-statement-banner-renderer,
+ytd-video-masthead-ad-v3-renderer,
+ytd-brand-video-shelf-renderer,
+ytd-brand-video-singleton-renderer,
+yt-mealbar-promo-renderer,
+
+/* フィード・検索結果・サイドバーの各種広告スロット */
+ytd-ad-slot-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-display-ad-renderer,
+ytd-promoted-video-renderer,
+ytd-compact-promoted-video-renderer,
+ytd-compact-promoted-item-renderer,
+ytd-promoted-sparkles-web-renderer,
+ytd-promoted-sparkles-text-search-renderer,
+ytd-search-pyv-renderer,
+ytd-companion-slot-renderer,
+ytd-action-companion-ad-renderer,
+ytd-image-companion-ad-renderer,
+ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+#player-ads,
+
+/* グリッドに空白の穴を残さないよう広告カード親コンテナごと非表示 */
+ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+ytd-rich-item-renderer:has(ytd-in-feed-ad-layout-renderer),
+ytd-rich-item-renderer:has(ytd-display-ad-renderer),
+ytd-rich-item-renderer:has(ytd-promoted-sparkles-web-renderer),
+ytd-rich-item-renderer:has(ad-badge-view-model),
+ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+ytd-rich-section-renderer:has(ytd-brand-video-shelf-renderer),
+ytd-rich-section-renderer:has(ytd-banner-promo-renderer),
+ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child),
+ytd-reel-video-renderer:has(ytd-ad-slot-renderer),
+.yt-pah-hidden {
+    display: none !important;
+}

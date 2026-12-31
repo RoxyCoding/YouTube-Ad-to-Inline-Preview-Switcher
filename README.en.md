@@ -15,9 +15,9 @@ When the ad finishes, the original player automatically resumes from where you w
 - **How it differs from uBlock Origin and similar tools:** Unlike uBlock Origin or uBlock Lite, this script does not block ad requests. It keeps the ad playing in the background while switching the foreground player to a preview of the video or stream.
 - **Keeps the ad playing:** Because ad requests are not blocked, false buffering indicators (loading messages) or the “Are you experiencing interruptions?” message associated with ad blocker detection generally do not appear.
 - **Automatic ad skipping:** Skippable ads are ended automatically as soon as skipping becomes available (usually after about 5 seconds), with no click needed. Non-skippable and bumper ads play to the end in the background.
-- **Ad type label:** While an ad is playing, the top-left corner of the player shows whether it is a skippable, non-skippable, or bumper ad.
+- **Survey ads removed:** Surveys that appear at the start of or partway through a video are removed before they are shown.
 - **Smooth switching:** The preview matches the original player's volume, playback speed, and audio language, and the playback position is aligned before switching back.
-- **Ads covered:** Handles ads during YouTube video and live stream playback (via inline preview switching) as well as hiding non-video page ads on the home page, search results, and sidebars.
+- **Ads covered:** Handles ads during video and live stream playback (via inline preview switching), and also hides page ads on the home page, in search results, and in the related videos sidebar.
 - **YouTube Plus custom logo:** Alternates the header logo between `YouTube` and a shimmering `Plus` wordmark every 10 seconds. Right-click the logo to switch color themes (4 presets) and transition styles (Glide / 3D Flip / Glitch).
 - **Classic left sidebar restorer:** Reverts YouTube's newer `fox-layout` left sidebar (curved tree lines, indentation truncation, collapsible arrows) back to the classic flush-left compact layout. The collapsed mini sidebar also goes back to showing icons with labels.
 - **Auto-disable for YouTube Premium:** On accounts subscribed to YouTube Premium, all features except the classic left sidebar restorer are automatically disabled.

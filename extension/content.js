@@ -2,7 +2,7 @@
 // @name         YouTube Plus
 // @name:ja      YouTube Plus（広告中プレビュー切替・ページ内広告非表示・カスタムロゴ・旧左サイドバー復元）
 // @namespace    https://github.com/youtube-plus
-// @version      2.1.12
+// @version      2.1.13
 // @description  YouTubeの動画・ライブ広告中インラインプレビュー切替、ページ内広告非表示、カスタムロゴ、旧左サイドバー復元を1つにまとめた統合スクリプトです（サイドバー復元以外はYouTube Premium加入時に自動無効）。
 // @author       RoxyCoding
 // @match        https://www.youtube.com/*
@@ -26,7 +26,7 @@
     if (pageWin.__YT_AD_INLINE_PREVIEW_ACTIVE__) return;
     pageWin.__YT_AD_INLINE_PREVIEW_ACTIVE__ = true;
 
-    const SCRIPT_VERSION = '2.1.12';
+    const SCRIPT_VERSION = '2.1.13';
     const INLINE_PREVIEW_PLAYER_PARAMS = 'YAHIAQE=';
     const VR_CLIENT_VERSION = '1.65.10';
     const VR_USER_AGENT =
@@ -6613,13 +6613,13 @@
             } catch (_) {}
             return;
         }
-        // 2. ライブバッジが不要な場合のみ、既にデコード可能なバッファ先端が 2秒以上先にあればスナップ
+        // 2. 読み込み済みの末尾まで飛ぶと、次の映像が届くまで配信が止まる。大きく遅れている場合だけ、余裕を残して追い付く
         try {
             if (mv.readyState >= 3 && !mv.seeking && mv.buffered && mv.buffered.length > 0) {
                 const bufEnd = mv.buffered.end(mv.buffered.length - 1);
-                if (Number.isFinite(bufEnd) && bufEnd - mv.currentTime > 2.0) {
+                if (Number.isFinite(bufEnd) && bufEnd - mv.currentTime > 25) {
                     state.lastLiveSnapMs = now;
-                    mv.currentTime = Math.max(mv.currentTime, bufEnd - 0.25);
+                    mv.currentTime = bufEnd - 12;
                 }
             }
         } catch (_) {}

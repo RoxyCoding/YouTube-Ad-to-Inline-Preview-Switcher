@@ -1,3 +1,15 @@
+# v2.1.13
+
+### 修正項目
+- ライブ配信で、広告が終わった直後に配信が止まることがある問題を修正
+  - 広告のあとは、最新の場面より少し遅れて再生されることがあります
+
+---
+
+### Fixes
+- Fixed live streams sometimes stalling right after an ad ends
+  - After an ad, playback may run slightly behind the newest moment of the stream
+
 # v2.1.12
 
 ### 修正項目
